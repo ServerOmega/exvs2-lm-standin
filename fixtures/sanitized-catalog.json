@@ -1,0 +1,18 @@
+{
+  "description": "Sanitized mid-session LM↔cab control messages (no payloads). Counts come from a redacted parse of our own test capture.",
+  "channel": 1,
+  "events": [
+    {"dir": "cab>lm", "id": 8, "name": "Keepalive", "flag": 0, "len": 56, "count": 18},
+    {"dir": "lm>cab", "id": 4, "name": "KeepaliveReply", "flag": 0, "len": 56, "count": 11},
+    {"dir": "cab>lm", "id": 31, "name": "LGNoticeTournamentStateRequest", "flag": 1, "len": 32, "count": 22},
+    {"dir": "cab>lm", "id": 10, "name": "BootInfoRequest", "flag": 0, "len": 40, "count": 2},
+    {"dir": "lm>cab", "id": 3, "name": "BootInfoReply", "flag": 0, "len": 240, "count": 2},
+    {"dir": "cab>lm", "id": 22, "name": "LGReportSoftwareVersionRequest", "flag": 0, "len": 88, "count": 4},
+    {"dir": "lm>cab", "id": 22, "name": "LGReportSoftwareVersionRequest", "flag": 1, "len": 88, "count": 4},
+    {"dir": "cab>lm", "id": 11, "name": "LGEntryCardRequest", "flag": 0, "len": 80, "count": 2},
+    {"dir": "lm>cab", "id": 5, "name": "EntryCardReply", "flag": 0, "len": 80, "count": 2},
+    {"dir": "cab>lm", "id": 12, "name": "LGEntryPrepareRequest", "flag": 0, "len": 160, "count": 2},
+    {"dir": "lm>cab", "id": 6, "name": "EntryPrepareReply", "flag": 0, "len": 160, "count": 2},
+    {"dir": "lm>cab", "id": 15, "name": "LGNoticeBlackListRequest", "flag": 0, "len": 456, "count": 2}
+  ]
+}

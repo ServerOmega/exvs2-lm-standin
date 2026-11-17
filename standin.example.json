@@ -1,0 +1,18 @@
+{
+  "listen": "auto",
+  "seats": 16,
+  "discoveryPort": 49000,
+  "sessionPort": 48000,
+  "announceIntervalMs": 5000,
+  "group": 3,
+  "sessionMode": "respond",
+  "lmSerialFile": null,
+  "allowCabs": [],
+  "logDir": "logs",
+  "logLevel": "info",
+  "rawPackets": false,
+  "logMaxSizeMb": 20,
+  "logMaxFiles": 10,
+  "headless": false,
+  "consoleColors": true
+}

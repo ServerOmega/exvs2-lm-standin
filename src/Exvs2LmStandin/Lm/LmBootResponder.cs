@@ -1,0 +1,291 @@
+using System.Buffers.Binary;
+using System.Net;
+using System.Text;
+
+namespace Exvs2LmStandin.Lm;
+
+/// <summary>One message to send: c4 kind (0 control, 2 ULG, 4 clock), payload, and an optional delay.</summary>
+/// <summary>ToOthers: the real LM relays this to every other linked cab (terminal hub), not the requester.</summary>
+public sealed record LmOutbound(byte Kind, byte[] Payload, string Why, int DelayMs = 0, bool ToOthers = false);
+
+/// <summary>
+/// Replays the real LM's behaviour from a fresh cab boot (capture 2026-11-17 13:36 PT):
+/// <code>
+/// cab ctl 2 (hello)        -> ctl 2 reply (+20 = 0x12, +24 = 1)
+/// cab ctl 13               -> ctl 0 (cab id), ctl 0 (LM id), ctl 13 reply (+16 = 1)
+/// cab ULG 10 / 16 / 17 / 9 -> 10r (1136 B), 16r (640 B), 17r (32 B), push 3 (240 B), 9r (3688 B)
+/// cab kind 4 clock x2      -> kind 4 40 B (cab target), kind 4 128 B (LM target)
+/// cab ULG 22               -> 22r (88 B), then ~4.6 s later push ULG 15 (456 B)
+/// cab ULG 8 (state)        -> 4 + 31 (state 10: 31 only)
+/// cab ULG 12               -> 6 (echo) + 31
+/// </code>
+/// Replies end with the request's last 8 bytes (the LM echoes them). Large payloads go out as c0 fragments.
+/// </summary>
+public sealed class LmBootResponder
+{
+    private readonly Func<DateTimeOffset> _now;
+    private readonly long _startTicks = Environment.TickCount64;
+
+    public IPAddress LmAddress { get; }
+    public ushort LmSessionPort { get; }
+    public byte[] Serial { get; }
+    public uint LmId { get; }
+    public uint CabId { get; private set; }
+    public ulong Notice15DelayMs { get; set; } = 4500;
+
+    public LmBootResponder(IPAddress lmAddress, ushort lmSessionPort = 48000, string? serial = null, Func<DateTimeOffset>? now = null)
+    {
+        LmAddress = lmAddress;
+        LmSessionPort = lmSessionPort;
+        _now = now ?? (() => DateTimeOffset.UtcNow);
+        Serial = new byte[12];
+        if (!string.IsNullOrEmpty(serial)) Encoding.ASCII.GetBytes(serial.Length > 12 ? serial[..12] : serial).CopyTo(Serial, 0);
+        var o = lmAddress.GetAddressBytes();
+        LmId = 0x00026440u | ((uint)o[^1] << 24);
+    }
+
+    // ---------- helpers ----------
+    private static byte[] Hex(string h) => Convert.FromHexString(h);
+    private static void U32(byte[] b, int off, uint v) => BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(off, 4), v);
+    private static uint R32(byte[] b, int off) => b.Length >= off + 4 ? BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(off, 4)) : 0;
+    private static void U16(byte[] b, int off, ushort v) => BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(off, 2), v);
+    private static void EchoTail(byte[] reply, byte[] request)
+    {
+        if (request.Length >= 8 && reply.Length >= 8) request.AsSpan(request.Length - 8).CopyTo(reply.AsSpan(reply.Length - 8));
+    }
+
+    private static byte[] Header(int size, ushort id, ushort flag)
+    {
+        var b = new byte[size];
+        U32(b, 0, (uint)size); U16(b, 4, id); U16(b, 6, flag);
+        return b;
+    }
+
+    private uint UnixNow => (uint)_now().ToUnixTimeSeconds();
+    private ulong UptimeMicros => (ulong)Math.Max(1, Environment.TickCount64 - _startTicks) * 1000UL;
+    private static ulong ClockMicros => (ulong)Environment.TickCount64 * 1000UL;
+
+    // ---------- control (kind 0) ----------
+    public IReadOnlyList<LmOutbound> OnControl(byte[] p)
+    {
+        if (p.Length < 8) return Array.Empty<LmOutbound>();
+        var type = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(4));
+        var flag = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(6));
+        if (flag != 0) return Array.Empty<LmOutbound>();
+        switch (type)
+        {
+            case 2:
+            {
+                if (R32(p, 28) != 0) CabId = R32(p, 28);
+                var r = Header(40, 2, 1);
+                U32(r, 20, 0x12); U32(r, 24, 1);
+                EchoTail(r, p);
+                return new[] { new LmOutbound(0, r, "control-reply type=2") };
+            }
+            case 13:
+            {
+                if (R32(p, 28) != 0) CabId = R32(p, 28);
+                var r = Header(32, 13, 1);
+                U32(r, 16, 1);
+                EchoTail(r, p);
+                return new[]
+                {
+                    new LmOutbound(0, SessionRequest(CabId), "control-request type=0 (cab)"),
+                    new LmOutbound(0, SessionRequest(LmId), "control-request type=0 (lm)"),
+                    new LmOutbound(0, r, "control-reply type=13"),
+                };
+            }
+            case 3:
+            {
+                // Test menu "Exit & Save" (cab sends ULG 8 state 11 + ctl 3). Real LM (10 of 10 captures):
+                // ctl 0 request (+16 0x20e340, +24 cab id) and a ctl 3 reply with +16 = 1. We sent +16 = 0 and the cab crashed.
+                if (R32(p, 24) != 0) CabId = R32(p, 24);
+                var req = Header(40, 0, 0);
+                U32(req, 12, 0x27E);
+                U32(req, 16, 0x0020E340);
+                U32(req, 24, CabId);
+                var r = Header(32, 3, 1);
+                U32(r, 16, 1);
+                EchoTail(r, p);
+                return new[] { new LmOutbound(0, req, "control-request type=0 (exit)"), new LmOutbound(0, r, "control-reply type=3") };
+            }
+            default:
+            {
+                var r = Header(32, type, 1);
+                U32(r, 16, 1); // real LM replies to ctl 3 and 13 both carry +16 = 1
+                EchoTail(r, p);
+                return new[] { new LmOutbound(0, r, $"control-reply type={type}") };
+            }
+        }
+    }
+
+    public static byte[] SessionRequest(uint id)
+    {
+        var r = Header(40, 0, 0);
+        U32(r, 16, 0x0020E310);
+        U32(r, 24, id);
+        return r;
+    }
+
+    // ---------- ULG (kind 2) ----------
+    public IReadOnlyList<LmOutbound> OnUlg(byte[] p)
+    {
+        if (p.Length < 8) return Array.Empty<LmOutbound>();
+        var id = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(4));
+        var flag = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(6));
+        if (flag != 0) return Array.Empty<LmOutbound>(); // id 31 flag 1 = cab app-ack
+        switch (id)
+        {
+            case 10:
+            {
+                var r = Hex(LmTemplates.BootInfoReply10);
+                U32(r, 16, UnixNow);
+                EchoTail(r, p);
+                return new[] { new LmOutbound(2, r, "ulg-reply id=10 flag=1 (boot info)") };
+            }
+            case 16:
+            {
+                var r = Hex(LmTemplates.LmInfoReply16);
+                Serial.CopyTo(r, 12);
+                EchoTail(r, p);
+                return new[] { new LmOutbound(2, r, "ulg-reply id=16 flag=1 (lm info)") };
+            }
+            case 17:
+            {
+                var r = Header(32, 17, 1);
+                EchoTail(r, p);
+                return new[] { new LmOutbound(2, r, "ulg-reply id=17 flag=1") };
+            }
+            case 9:
+            {
+                var cabId = R32(p, 24) != 0 ? R32(p, 24) : CabId;
+                if (cabId != 0) CabId = cabId;
+                var index = R32(p, 28);
+                var ip = R32(p, 32);
+                var port = R32(p, 48);
+                return new[]
+                {
+                    new LmOutbound(2, TerminalInfo3(cabId, index, ip, port), "ulg-push id=3 (terminal info)"),
+                    new LmOutbound(2, TerminalInfo3(cabId, index, ip, port), "ulg-relay id=3 (new terminal)", ToOthers: true),
+                    new LmOutbound(2, TerminalTable9(p, cabId, index, ip, port), "ulg-reply id=9 flag=1 (terminal table)"),
+                };
+            }
+            case 22:
+            {
+                var r = Hex(LmTemplates.SoftwareVersionReply22);
+                LmAddress.GetAddressBytes().CopyTo(r, 16);
+                U32(r, 32, LmSessionPort);
+                EchoTail(r, p);
+                var n = Hex(LmTemplates.Notice15);
+                return new[]
+                {
+                    new LmOutbound(2, r, "ulg-reply id=22 flag=1 (software version)"),
+                    new LmOutbound(2, n, "ulg-push id=15", (int)Notice15DelayMs),
+                };
+            }
+            case 8:
+            {
+                var state = p.Length > 28 ? p[28] : (byte)0;
+                var ack = Header(32, 31, 1);
+                if (state == 10) return new[] { new LmOutbound(2, ack, "ulg-reply id=31 flag=1 (state 10)") };
+                var r = Header(56, 4, 0);
+                U32(r, 16, 0x006D6A80);
+                p.AsSpan(24, 4).CopyTo(r.AsSpan(24));
+                r[29] = p.Length > 29 ? p[29] : (byte)0;
+                switch (state)
+                {
+                    case 11: r[28] = 3; U32(r, 40, 0x1B7D9510); break;
+                    case 6: case 8: r[28] = 11; U32(r, 36, LmId); U32(r, 40, 0xFFFFFFFF); break;
+                    default: r[28] = state; U32(r, 40, 0xFFFFFFFF); break;
+                }
+
+                return new[]
+                {
+                    new LmOutbound(2, r, $"ulg-reply id=4 (state {state}->{r[28]})"),
+                    new LmOutbound(2, ack, "ulg-reply id=31 flag=1"),
+                    new LmOutbound(2, (byte[])r.Clone(), $"ulg-relay id=4 (state {r[28]})", ToOthers: true),
+                };
+            }
+            case 11:
+            {
+                // Card insert. Real LM (all captures): id 5 = the request echoed (+12 first 4 chip-id chars,
+                // +16 0x6d6000, +64 = 1) and an id 11 flag-1 reply (32 B, +12 = 2). Id 5 is also relayed to the other cabs.
+                var five = EntryCard5(p);
+                var r = Header(32, 11, 1);
+                U32(r, 12, 2);
+                EchoTail(r, p);
+                return new[]
+                {
+                    new LmOutbound(2, five, "ulg-reply id=5 (entry card)"),
+                    new LmOutbound(2, r, "ulg-reply id=11 flag=1"),
+                    new LmOutbound(2, (byte[])five.Clone(), "ulg-relay id=5 (entry card)", ToOthers: true),
+                };
+            }
+            case 12:
+            {
+                var r = (byte[])p.Clone();
+                U16(r, 4, 6);
+                U32(r, 12, 0x1D8);
+                U32(r, 16, 0x006D6EE0);
+                return new[] { new LmOutbound(2, r, "ulg-reply id=6 (entry prepare echo)"), new LmOutbound(2, Header(32, 31, 1), "ulg-reply id=31 flag=1") };
+            }
+            default:
+                return Array.Empty<LmOutbound>();
+        }
+    }
+
+    public static byte[] EntryCard5(byte[] request)
+    {
+        var r = new byte[80];
+        request.AsSpan(0, Math.Min(80, request.Length)).CopyTo(r);
+        U32(r, 0, 80);
+        U16(r, 4, 5); U16(r, 6, 0);
+        request.AsSpan(28, 4).CopyTo(r.AsSpan(12));
+        U32(r, 16, 0x006D6000);
+        U32(r, 64, 1);
+        r.AsSpan(68).Clear();
+        return r;
+    }
+
+    public byte[] TerminalInfo3(uint cabId, uint index, uint ip, uint port)
+    {
+        var r = Hex(LmTemplates.TerminalInfo3);
+        U32(r, 12, cabId); U32(r, 24, cabId); U32(r, 28, index); U32(r, 36, ip); U32(r, 52, port);
+        return r;
+    }
+
+    public byte[] TerminalTable9(byte[] request, uint cabId, uint index, uint ip, uint port)
+    {
+        var r = Hex(LmTemplates.TerminalTableReply9);
+        U32(r, 16, cabId); U32(r, 20, index); U32(r, 28, ip); U32(r, 44, port);
+        U32(r, 220, UnixNow);
+        foreach (var off in new[] { 780, 924, 1704, 2336 }) Serial.CopyTo(r, off);
+        EchoTail(r, request);
+        return r;
+    }
+
+    // ---------- clock sync (kind 4) ----------
+    public IReadOnlyList<LmOutbound> OnClock(byte[] p)
+    {
+        if (p.Length != 24 || p[0] != 0) return Array.Empty<LmOutbound>(); // cab's 128 B list needs no reply
+        var target = R32(p, 12);
+        var echo = p.AsSpan(16, 8);
+        if (target == LmId)
+        {
+            var r = Hex(LmTemplates.ClockListReply128);
+            BinaryPrimitives.WriteUInt64LittleEndian(r.AsSpan(8), (UptimeMicros << 8) | 0x80);
+            U32(r, 20, LmId);
+            echo.CopyTo(r.AsSpan(24));
+            return new[] { new LmOutbound(4, r, "clock-reply 128 (lm)") };
+        }
+        else
+        {
+            var r = new byte[40];
+            BinaryPrimitives.WriteUInt64LittleEndian(r, (ClockMicros << 8) | 0x02);
+            BinaryPrimitives.WriteUInt64LittleEndian(r.AsSpan(8), UptimeMicros << 8);
+            U32(r, 20, target);
+            echo.CopyTo(r.AsSpan(24));
+            return new[] { new LmOutbound(4, r, "clock-reply 40 (cab)") };
+        }
+    }
+}

@@ -1,0 +1,310 @@
+# LM stand-in protocol (from captures)
+
+Inferred only from traffic we captured on our own test network, plus the public
+message-name list in `fixtures/rpc-names.txt`. This document does not include
+executable offsets, game code, or payloads that may contain card identifiers.
+
+## Roles
+
+- **Cabinet (cab):** the game client. At boot it must find an LM, open a session,
+  and keep it up. If that fails, or the LM later disappears, the cab shows
+  error 21-01.
+- **LM / stand-in:** answers discovery, maintains the session, and replies to
+  `LG*` (local-group) messages. For an online-only stub we do not implement
+  live video, replay shipping, or in-store matchmaking.
+
+## 1. Discovery (UDP)
+
+Cabinets and LMs send a **276-byte** UDP datagram from port **49000** to
+`255.255.255.255` port **49000** (captures also show a copy toward port 48000).
+
+Known prefix (little-endian / network order as on the wire):
+
+| Offset | Size | Meaning |
+|--------|------|---------|
+| 0 | 4 | Tag `33 a0 01 00` (constant in every announce we saw) |
+| 4 | 4 | Announcer IPv4 address |
+| 8 | 2 | UDP port, little-endian (0xBF68 = 49000 in the samples) |
+| 10 | 266 | Not yet decoded. The stand-in zeros these on send and ignores them on receive, as long as the total length is 276 and the tag matches. |
+
+LMs re-announce often; cabinets announce less often. There is no unicast
+"LM address" setting in the client config, so a local stand-in must be
+reachable by this broadcast (localhost / the cab's adapter).
+
+**Unknown:** whether a unicast announce (for example over Tailscale, which
+does not carry broadcast) is accepted; whether bytes 10–275 must match a
+checksum or identity field.
+
+### 1a. Decoded announce layout (2026-11-17)
+
+Decoded by comparing a cab announce (stand-in test, 2026-11-17) with a real LM's
+broadcast and direct reply (our own capture, 2026-11-14). All integers little-endian;
+every byte not listed was zero in every sample.
+
+| Offset | Size | Cab | Real LM | Meaning |
+|--------|------|-----|---------|---------|
+| 0 | 4 | `33 a0 01 00` | same | tag |
+| 4 | 4 | cab IP | LM IP | announcer IPv4 |
+| 8 | 2 | 49000 | 49000 | discovery port |
+| 12 | 4 | 0 | 0 broadcast / **1 direct reply** | reply flag |
+| 16 | 4 | 0x114 | 0x114 | total length (276) |
+| 20 | 4 | 1 | 1 | version |
+| 24 / 26 | 2+2 | 13 / 30 | 13 / 30 | constants |
+| 28 | 4 | `33 a0 01 00` | same | tag repeated |
+| 48 | 4 | 1 (fresh boot) / 3 | 3 | group/session value; cab and its LM matched in every capture |
+| 56 | 2 | 1 | 2 | role (1 cab, 2 LM) |
+| 58 | 2 | terminal index | 0 | cab index (PCB_03 -> 3) |
+| 64 | 4 | cab IP | LM IP | announcer IPv4 again |
+| 80 | 2 | 48001 + index | 48000 | session port |
+
+The real LM replies directly (flag 1) to the cab's :49000, and broadcasts its announce to
+49000-49015 plus the connected cab's session port. A first stand-in test with the fields
+after offset 10 zeroed was ignored by the cab (it kept re-announcing every 3 s).
+
+### 2a. Session records and connection setup (2026-11-17)
+
+Verified against our own captures, including a complete p2p connection setup between two
+cabs (2026-11-15). **Correction:** a `c4` record is a 20-byte header plus `len` bytes (not 24).
+
+```
+c4 rr rr rr | seq u32 | ch u8 kind u8 00 00 | len u32 | ch u32 | payload[len]
+c1 01 00 00 | ch u32 | ackSeq u32                         cumulative ack           (12)
+c1 02 00 00 | ch u32                                      connect request          (8)
+c1 03 00 00 | ch u32 | 0 | peer ipv4 | 12x00 | port u16 | 00 00 | tail u32  accept (36)
+c1 05 00 00 | ch u32 | counter u32 | 0 | flag u8 (1 ping / 0 pong) | 7 bytes echoed (24)
+```
+
+Channel-1 (LM) `c4` payloads are `[u32 size == len][u16 ULG id][u16 flag][body]`.
+
+Connection setup: the initiator repeats `c1 02` every frame. The responder answers each with
+ack(0) + accept (initiator's IP and source port as seen, tail 2) + ping(0). Both sides then send
+~60 frames/s of ack + ping + pong, with reliable `c4` messages prepended when there are any.
+
+Stand-in test 2 (2026-11-17 13:00): after a correct discovery reply the cab stopped
+announcing and sent `c1 02 | ch 1` to the LM's :48000 at 60 Hz, never getting an accept, and
+showed 21-01. The stand-in now answers with the accept. Unknown: whether the accept's tail
+is the channel or an address family (2 in the only capture, where the channel was also 2).
+
+## 2. Session framing
+
+After discovery, cab and LM exchange framed packets on the game/LM ports.
+The capture parser treats a datagram as a sequence of records:
+
+- **Message** (`0xC4`, kind `2`): 24-byte header + payload. Header includes
+  a 32-bit sequence, an 8-bit channel, kind, and a 32-bit payload length.
+  Channel 1 is the LM↔cab control channel in our logs. Channels 4 and 13
+  were cab↔cab battle traffic and are out of scope for a stand-in.
+- **Ack** (`0xC1`, sub `0x01`): 12 bytes, channel + sequence.
+- Other `0xC1` subtypes (length 16 or 24) appear in the stream and are
+  skipped by the current decoder.
+
+**Unknown:** the ConnectLM handshake that sets up this session (the reliable /
+P2P layer). The MVP can decode and emit the framed messages we already saw;
+it does not yet claim to complete a fresh handshake with a real cabinet.
+
+## 3. Control payload
+
+The first four bytes of a channel-1 payload are:
+
+- `uint16` message id (little-endian)
+- `uint16` flag (0 = request / notice, 1 = reply or ack-style)
+
+Ids 11 and up match the captured name list (`LGEntryCardRequest`,
+`LGReportSoftwareVersionRequest`, …). Ids 3–10 were seen but not named in
+that list; we treat them as session/boot control:
+
+| Id | Direction (typical) | Length | Role in the MVP |
+|----|---------------------|--------|-----------------|
+| 8 | cab → LM | 56 | Keepalive / heartbeat |
+| 4 | LM → cab | 56 | Keepalive reply |
+| 10 | cab → LM | 40 | Boot info request (inferred) |
+| 3 | LM → cab | 240 | Boot info reply (inferred) |
+| 22 | both | 88 | Software version (`LGReportSoftwareVersionRequest`); flag 1 = reply |
+| 11 | cab → LM | 80 | `LGEntryCardRequest` |
+| 5 | LM → cab | 80 | Reply to entry-card (inferred) |
+| 12 | cab → LM | 160 | `LGEntryPrepareRequest` |
+| 6 | LM → cab | 160 | Reply to entry-prepare (inferred) |
+| 15 | LM → cab | 456 | `LGNoticeBlackListRequest` (stub may send an empty notice) |
+| 31 | cab → LM | 32 | `LGNoticeTournamentStateRequest` (flag 1 in our log) |
+| 16 |  |  | `LGEmptyRequest` (named; not in this mid-session log) |
+| 17 |  |  | `LGRequestLMScheduleRequest` |
+| 20 |  |  | `LGNoticeTestModeDataRequest` |
+
+The stand-in answers 8, 10, 22, 11, 12, and 31, and will answer a synthetic
+TestMode / schedule / empty request so a future boot capture can be plugged in.
+
+**Unknown:** field layout inside those payloads. Replies currently copy the
+request length, clear bytes that could hold identifiers, and set
+`battleMode = 0` in the TestMode *model* (not a raw game dump). A real cabinet
+may reject a too-empty body.
+
+## 4. What the stand-in deliberately does not do
+
+- Live monitor video (`LIVE*`, `LGLive*`)
+- Replay upload/download
+- In-store LAN matchmaking (`LGEntryMatching`, `LGDecideTeam`, tournament host)
+- Cab↔cab battle channels (200–502, etc.)
+
+Online play after boot is the cabinet talking to the card server and
+matchmaker, not to the LM.
+
+### 2b. Kind-0 control messages (2026-11-17, test 3)
+
+Fresh boot against the stand-in: discovery, connect/accept and the 60 Hz link all worked.
+The cab's first reliable record was a **kind-0** `c4` (seq 1, ch 1, 48 B) — not ULG — and it
+resent it every ~33 ms because the stand-in only acked kind-2 records; the cab then showed
+21-01 while the link itself stayed up.
+
+All `c4` kinds share one sequence space per channel and must be acked. Kind-0 payloads are
+`[u32 size][u16 type][u16 flag][...]` request/answer pairs (flag 0 → flag 1, same type).
+Order seen in a p2p setup: initiator type 2 (hello, 48 B) → responder type 2 reply (40 B) and
+its own type 0 request (40 B); initiator type 13 → reply (32 B); initiator answers type 0
+(32 B). An LM session (2026-11-13) shows the LM answering a cab type 3 with a 32 B reply.
+Field placement is in `ControlMessages.cs`; pointer-looking fields are sent as zero.
+
+## 2c. Cab state report (ULG 8) / LM terminal state (ULG 4) / app-ack (ULG 31)
+
+From real-LM captures (unique seqs per cab session):
+- The cab sends id 31 flag 1 (32 B, zero body) after **every** LM kind-2 message: an application-level ack.
+  The real LM never answers it. Answering it ourselves just creates more traffic.
+- Cab id 8 (56 B) is a state report: +24 cab terminal id, +28 state code, +29 sub-state.
+  The real LM answers with id 4 (56 B), followed by id 31 flag 1.
+- Id 4 layout:
+  - +16 = 0x006d6a80 (constant)
+  - +24 = echo of the cab id
+  - +28 = LM-side state
+  - +29 = echo of the cab's +29
+  - +36 = peer or LM id
+  - +40 = handle or 0xffffffff
+- State mapping:
+
+  | Cab state | LM state | LM +36 | LM +40 |
+  |---|---|---|---|
+  | 11 | 3 | 0 | nonzero handle |
+  | 2 | 2 | — | ffffffff |
+  | 6 / 8 | 11 | LM id (40 64 02 \<LM last octet\>) | ffffffff |
+
+- The real LM also sends a kind-0 type-0 control request about every 8 s; the cab answers with flag 1.
+- Stand-in test at 13:23 PT, 11/17: the cab sent id 8 with state 11 at hello+30 s. We answered with an all-zero id 4 (no cab id, state 0).
+  The cab then dropped the link 24 s later without sending an `ff` record, and showed a disconnect error.
+
+## 3. Real LM fresh boot (capture 2026-11-17 13:36 PT, real LM + cab 1)
+
+The accept record's tail is **1** for the LM. Tail 2 is what a p2p peer sends.
+
+Large reliable messages (over 512 B) go out as **c0 fragments**, one per datagram, all with the same seq:
+`c0 00 00 00 | seq | ch kind 00 00 | idx | count | total | fragLen | 0 | ch | data`, with 512-byte data per fragment.
+
+Order of events, with t measured from the cab's connect request:
+
+| t | Direction | Messages |
+|---|---|---|
+| 0.00 | cab→LM | c1 02 |
+| | LM→cab | ack + accept (tail 1) + ping |
+| +0.05 | cab→LM | ctl 2 (hello, 48 B) |
+| | LM→cab | ctl 2 reply (40 B): +20 = 0x12, +24 = 1, last 8 bytes echo the request |
+| +0.10 | cab→LM | ctl 13 (48 B) |
+| | LM→cab | ctl 0 (+16 0x20e310, +24 cab id), ctl 0 (+24 LM id), ctl 13 reply (+16 = 1) |
+| +0.13 | cab→LM | ULG 10, 16, 17 and 9 (one datagram), then two ctl 0 replies (+12 = 1) |
+| +0.16 | LM→cab | 10r (1136 B, +16 unix time), 16r (640 B, LM serial at +12), 17r (32 B) |
+| | LM→cab | push ULG 3 (240 B: cab id, index, IP, port), then 9r (3688 B: terminal table, time, serial) |
+| +0.17 | cab→LM | two kind-4 clock-sync records (24 B; target cab id or LM id; flag 0x40 or 0x80) |
+| | LM→cab | kind-4 40 B (cab target) and kind-4 128 B (LM target, list of 10 version pairs) |
+| | cab→LM | its own kind-4 128 B list (not answered) |
+| +0.27 | cab→LM | ULG 22 |
+| | LM→cab | 22r (88 B: LM IP and port 48000) |
+| +4.8 | LM→cab | push ULG 15 (456 B, contains `http://127.0.0.1/file/`) |
+| +30 | cab→LM | ULG 8, state 2 |
+| | LM→cab | 4 (state 2, +40 ffffffff) + 31 |
+| +63 | cab→LM | ULG 12 |
+| | LM→cab | 6 (an echo of the request: +12 0x1d8, +16 0x6d6ee0) + 31 |
+| | cab→LM | ULG 8, state 10 |
+| | LM→cab | 31 only |
+
+Every LM reply ends with the request's last 8 bytes.
+
+The LM sent no periodic ctl 0 during the 3 minutes of this boot.
+
+`LmBootResponder` replays all of this. `fixtures/reallm-freshboot.json` has the cab id and serial masked.
+
+## 3a. Test menu "Exit & Save" (ctl 3)
+
+The cab sends ULG 8 with state 11, followed by ctl 3 (48 B: +16 0x203850, +24 cab id, +32 1, +36 a small number).
+
+In all 10 real-LM examples, the LM answers with:
+- ctl 0 (40 B): +12 a nonzero value, +16 0x0020e340, +24 cab id
+- ctl 3 reply (32 B): **+16 = 1**, ending with the request's last 8 bytes
+- id 4 (state 3 plus a handle)
+- id 31
+
+Our stand-in (31ecee1) answered ctl 3 with +16 = 0 and sent no ctl 0. The cab crashed every time (three crashes on 11/17).
+
+## 3b. Card insert (ULG 11) and multi-cab relays
+
+When a card is inserted, the cab sends ULG 11 (80 B): +24 cab id, +28..+60 the card's chip id as 32 ASCII characters, then a byte.
+
+The real LM (all captured examples) answers right away with:
+- **id 5 (80 B)**: an echo of the request, with +12 set to the first 4 chip-id characters, +16 = 0x006d6000 and +64 = 1.
+- **id 11 flag 1 (32 B)**: +12 = 2, ending with the request's last 8 bytes.
+
+The real LM also acts as a hub. Other linked cabs receive:
+- the same id 5 (another cab's card),
+- the id 4 state of every other cab,
+- id 3 when a new terminal joins.
+
+Before e02dd07+1 we answered id 11 with a zero-filled id 5 and no id 11 reply. On 11/17 at 2:08 PM PT both cabs froze after a card swipe; the links stayed up and the processes kept responding.
+
+
+## 4. Seat limit (16)
+
+Checked 2026-11-17 against our captures and the decoded protocol only (no binary work).
+Verdict: **16 is a hard limit** for one LM; the stand-in caps `seats` at 16.
+
+- **Discovery ports:** cabs look for the LM on UDP 49000-49015, one port per terminal, so 16
+  slots. The stand-in listens on `discoveryPort .. +seats-1`.
+- **Terminal index (discovery offset 58):** a u16, so the field itself is wide, but every value
+  seen is 0-15 (the four cabs in the 4-cab test used 2, 3, 14 and 15). It drives the session
+  port `48001 + index`, so index 15 maps to 48016, the last one.
+- **Terminal table (ULG 9 reply, 3688 B):** a 16 B ULG header (size 0x0e68, id 9, flag 1), then
+  the asking cab's entry at +16 (cab id), +20 (index), +28 (IP), +44 (session port). The rest is
+  the real LM's fixed-size struct, mostly uninitialised memory (pointer-like values), so it is
+  not a count-prefixed list. The u32 value **16** at +232 and +244 is the LM's configured
+  `settingFile[0].totalConnectionNum` and `group[0].connectionNum` (see §5), not a protocol
+  maximum. There is no count field that would let a longer list fit, and the reply length is
+  fixed at 3688 B regardless of how many cabs are connected.
+- **Terminal info (ULG 3, 240 B):** one terminal per message (cab id at +12/+24, index at +28,
+  IP at +36, port at +52); no list and no count.
+- **Status (ULG 8 / 4):** state at +28; no seat array.
+- Only one real-LM terminal table exists in our captures (a one-cab boot). The limit rests on
+  the 16 discovery ports and the 0-15 index range; earlier binary research (outside this repo)
+  also found the real LM building exactly 16 terminal ports and slots.
+
+Raising `seats` above 16 would need cabs with terminal index 16+, which the cab's discovery
+port range (49000-49015) does not cover. Real arcades with more cabs run several LMs. Doing
+that with stand-ins is untested, and two LMs on one LAN caused error 21-11 in an earlier test.
+
+
+## 5. LM test-mode settings inside the boot messages
+
+The real LM keeps its settings in `29/testmode_lm.json` (`svd1` header, then a flat JSON map of
+`.TestModeParam.*` paths to `{value, type}`). Comparing that file with the captured replies shows
+the LM sends its operator settings to every cab in the **boot info reply (ULG 10, 1136 B)**:
+
+- `gameServerPcb.settingFile[0..4]` ("GAME PCBs SETTING"): five 0x9c (156 B) records. Record *n*
+  starts at payload offset `-24 + 156*n` (the first 24 B of record 0 fall inside the ULG header).
+  Field offsets in a record, all u32/i32 LE:
+  `+28 attractSound, +32 battleBgm, +36 continueCost, +40 plusCoinCost, +44 startCost,
+  +48 timeRentalCost, +52 totalConnectionNum, +56 networkGroup, +60 useSettingType`, then three
+  40 B groups at `+64/+104/+144`: `+0 connectionNum, +4 battleMode, +8 cpuMode, +12 trainingMode,
+  +36 freePlay` (other group fields: timeRental, eventBattleRule, eventStageSelect,
+  eventMatchingWaitType, lanBattleTimeLimit; exact slots not yet pinned because they are 0).
+  Record 4 on the test PC (battleMode 6, cpuMode 1, trainingMode 2, freePlay 1,
+  useSettingType 2) matches these offsets exactly.
+- After the records (+784 on): a block matching `coin.*` (costs 1/1/1, time rental 5,
+  remoteSetup 1), then values matching `livemonitor.tournamentSetting` (entryMaxTeam 16 at
+  +1040, live 1, entryHour/startHour -1, sound 2) and 16 at +1084 (likely
+  `closeTimeSetting.timezone`). These are inferred from one capture and need a diff to confirm.
+- The terminal table (ULG 9) embeds the same records (record 0 totals at +232/+244).
+- Store name is **not** an LM setting and is not in any LM->cab message. Each cab reports
+  `LocName`/`LocNick`/`PrefCode`/`Addr0`/`Addr1` itself in `RegisterPcb` to the card server;
+  those come from the cab's ALL.Net/auth layer.
