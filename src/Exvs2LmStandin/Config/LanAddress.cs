@@ -28,6 +28,19 @@ public static class LanAddress
 
     public static IPAddress? PickPrimary() => Pick(Enumerate());
 
+    /// <summary>
+    /// Adapters a beginner could mean: up, IPv4, not loopback/tunnel/link-local, private (LAN) address.
+    /// Ordered like <see cref="Pick"/> (gateway first), so item 0 is what "auto" would choose.
+    /// </summary>
+    public static IEnumerable<Candidate> Qualifying(IEnumerable<Candidate> candidates) =>
+        candidates
+            .Where(c => c.IsUp && !c.IsLoopbackOrTunnel && c.Address.AddressFamily == AddressFamily.InterNetwork)
+            .Where(c => !IsLinkLocal(c.Address) && !IPAddress.IsLoopback(c.Address) && IsPrivate(c.Address))
+            .Where(c => !c.Interface.StartsWith("docker", StringComparison.OrdinalIgnoreCase) && !c.Interface.StartsWith("br-", StringComparison.Ordinal) && !c.Interface.StartsWith("veth", StringComparison.Ordinal))
+            .OrderByDescending(c => c.HasGateway)
+            .ThenBy(c => c.Order)
+            .GroupBy(c => c.Address).Select(g => g.First());
+
     public static IEnumerable<Candidate> Enumerate()
     {
         var order = 0;

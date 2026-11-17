@@ -6,6 +6,7 @@
 
   <ItemGroup>
     <None Include="..\..\standin.example.json" Link="standin.example.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\standin.advanced.example.json" Link="standin.advanced.example.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <PropertyGroup>

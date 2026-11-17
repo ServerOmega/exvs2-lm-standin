@@ -28,6 +28,7 @@
     <None Include="..\..\fixtures\sanitized-catalog.json" Link="fixtures\sanitized-catalog.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\fixtures\reallm-freshboot.json" Link="fixtures\reallm-freshboot.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\standin.example.json" Link="standin.example.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\standin.advanced.example.json" Link="standin.advanced.example.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\fixtures\rpc-names.txt" Link="fixtures\rpc-names.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

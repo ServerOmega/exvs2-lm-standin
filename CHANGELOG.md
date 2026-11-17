@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+Linux version and a friendlier, game-style console.
+
+- **Linux builds** (linux-x64 and linux-arm64, self-contained single file). Tested on Linux with
+  simulated cabs over a virtual network; not yet with a real cab.
+- **Fix: broadcasts on Linux.** A socket bound to one IP doesn't receive broadcasts on Linux, so
+  cabs couldn't find the stand-in. It now also listens on the broadcast addresses (no change on Windows).
+- Clean stop on SIGTERM (systemd, `kill`).
+- **New console screen** in arcade style (red/black, gold): title bar with a READY / WAITING FOR
+  CABS / ERROR badge, a live CABS panel with tags like [CARD IN] [IN BATTLE], recent events with
+  HH:mm times and a `[1] CABS [2] SETTINGS [3] HELP [0] QUIT` bar. Redraws in place; 24-bit
+  colour, 16-colour fallback, and plain text lines when colours aren't available, are turned off,
+  or output is redirected. VT colours enabled on Windows consoles.
+- **Settings menu** (`2` / `settings`): Basic page (IP address with an adapter picker, seats) and
+  an Advanced page with every other setting. Changes are checked, saved to `standin.json` with
+  your comments kept, and applied live where possible (otherwise it says a restart is needed).
+- Plain-English messages with a fix for common problems: port in use, IP not on this PC, typo in
+  the settings file (with line number), another LM on the LAN (error 21-11 warning).
+- Refuses to start a second copy on the same IP.
+- First run without `standin.json` finds the LAN IP by itself; with several adapters it asks
+  which one and offers to save it.
+- Short `help`; everything else under `help advanced`. New `details on|off`, `--verbose` and
+  `"verbose": true` to show technical lines on screen. All technical output still goes to the log.
+- Two example files: a short `standin.example.json` and `standin.advanced.example.json` with
+  every setting.
+- Defaults: missing `listen` now means `auto` (was `127.0.0.1`); `logLevel` `info` (was `debug`)
+  and `rawPackets` off (was on). Files that set them are unaffected.
+- Quitting from the prompt asks for confirmation.
+
 ## v0.1.0-pre (2026-11-17)
 
 First public prototype.

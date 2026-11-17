@@ -1,20 +1,29 @@
 namespace Exvs2LmStandin.Cli;
 
-public enum CommandKind { None, Help, Status, Cabs, Log, LogLevel, Reload, Clear, Quit, Invalid }
+public enum CommandKind { None, Help, HelpAdvanced, Status, Cabs, Settings, Details, Log, LogLevel, Reload, Clear, Quit, Invalid }
 
 /// <summary>One parsed prompt line. <see cref="Error"/> is set when <see cref="Kind"/> is Invalid.</summary>
 public sealed record ConsoleCommand(CommandKind Kind, string? Arg = null, string? Error = null)
 {
+    /// <summary>Short help: the essentials only.</summary>
     public const string HelpText = """
         Commands:
-          help               this list
-          status             uptime, IP/ports, seats used, link state per cab
-          cabs               connected cabs: seat, IP, link age, last message
+          1 / cabs           list your cabs
+          2 / settings       change the IP, seats and more
+          3 / help           this list
+          0 / quit           stop the stand-in
+          status             quick summary
+        More: help advanced
+        """;
+
+    /// <summary>Everything else.</summary>
+    public const string HelpAdvancedText = """
+        Advanced commands:
+          details on|off     technical lines on the console
           log on|off         raw packet logging (log file only)
           loglevel LEVEL     error | warn | info | debug
           reload             re-read the config file (says what needs a restart)
-          clear              clear the screen
-          quit | exit        stop the stand-in cleanly
+          clear              redraw / clear the screen
         """;
 
     public static ConsoleCommand Parse(string? line)
@@ -28,7 +37,19 @@ public sealed record ConsoleCommand(CommandKind Kind, string? Arg = null, string
 
         switch (cmd)
         {
-            case "help": case "?": case "h": return NoArgs(CommandKind.Help);
+            case "1": return NoArgs(CommandKind.Cabs);
+            case "2": return NoArgs(CommandKind.Settings);
+            case "3": return NoArgs(CommandKind.Help);
+            case "0": return NoArgs(CommandKind.Quit);
+            case "help": case "?": case "h":
+                if (parts.Length == 1) return new(CommandKind.Help);
+                if (parts.Length == 2 && arg is "advanced" or "adv" or "more" or "all") return new(CommandKind.HelpAdvanced);
+                return new(CommandKind.Invalid, null, "usage: help  or  help advanced");
+            case "settings": case "setting": case "options": case "setup": case "config": return NoArgs(CommandKind.Settings);
+            case "details": case "verbose":
+                if (parts.Length == 1) return new(CommandKind.Details);
+                if (parts.Length == 2 && arg is "on" or "off") return new(CommandKind.Details, arg);
+                return new(CommandKind.Invalid, null, "usage: details on|off");
             case "status": case "st": return NoArgs(CommandKind.Status);
             case "cabs": case "cab": return NoArgs(CommandKind.Cabs);
             case "reload": return NoArgs(CommandKind.Reload);

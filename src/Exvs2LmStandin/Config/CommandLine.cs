@@ -13,6 +13,21 @@ public static class CommandLine
         return null;
     }
 
+    /// <summary>Command-line options that set each config key (for "the command line overrides this").</summary>
+    public static readonly IReadOnlyDictionary<string, string[]> OptionsForKey = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["listen"] = new[] { "--listen" }, ["seats"] = new[] { "--seats" }, ["discoveryPort"] = new[] { "--port", "--discovery-port" },
+        ["sessionPort"] = new[] { "--session-port" }, ["announceIntervalMs"] = new[] { "--announce-ms" }, ["group"] = new[] { "--group" },
+        ["sessionMode"] = new[] { "--session-mode" }, ["lmSerialFile"] = new[] { "--lm-serial-file" }, ["allowCabs"] = new[] { "--allow-cab" },
+        ["logDir"] = new[] { "--log-dir", "--log" }, ["logLevel"] = new[] { "--log-level" }, ["rawPackets"] = new[] { "--raw", "--no-raw" },
+        ["logMaxSizeMb"] = new[] { "--log-max-mb" }, ["logMaxFiles"] = new[] { "--log-max-files" }, ["headless"] = new[] { "--headless", "--interactive" },
+        ["consoleColors"] = new[] { "--no-color", "--no-colors" }, ["verbose"] = new[] { "--verbose", "--details" },
+    };
+
+    /// <summary>True when <paramref name="args"/> sets <paramref name="key"/>.</summary>
+    public static bool Overrides(IReadOnlyList<string> args, string key) =>
+        OptionsForKey.TryGetValue(key, out var opts) && args.Any(a => opts.Contains(a));
+
     public static bool WantsHelp(IReadOnlyList<string> args) => args.Any(a => a is "-h" or "--help" or "/?");
 
     /// <summary>Applies overrides to <paramref name="c"/>; returns errors (unknown option, bad number, missing value).</summary>
@@ -56,6 +71,7 @@ public static class CommandLine
                 case "--headless": c.Headless = true; break;
                 case "--no-color": case "--no-colors": c.ConsoleColors = false; break;
                 case "--interactive": c.Headless = false; break;
+                case "--verbose": case "--details": c.Verbose = true; break;
                 case "--tick-ms":
                     if (Next() is { } t) { if (double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out var tv)) c.TickMs = tv; else errors.Add($"--tick-ms: '{t}' is not a number"); }
                     break;
@@ -74,6 +90,7 @@ public static class CommandLine
     public const string Usage = """
         Usage: Exvs2LmStandin.Host [options]
           --config PATH            settings file (default: standin.json next to the exe)
+          --verbose                show technical details on the console ("verbose": true)
           --listen IP|auto         IPv4 to bind; auto = this PC's primary LAN IPv4
           --seats N                1-16
           --port N                 discovery base port (default 49000)
@@ -91,7 +108,7 @@ public static class CommandLine
           --log-max-files N        keep N log files
           --headless               no command prompt (hidden/background runs)
           --interactive            force the command prompt even if the file says headless
-          --no-color               plain console text (no red/yellow)
+          --no-color               plain text screen (no colours, no full-screen menu)
         Advanced: --tick-ms N, --no-respond, --session-request-on-hello, --periodic-control
         Command-line options override standin.json.
         """;

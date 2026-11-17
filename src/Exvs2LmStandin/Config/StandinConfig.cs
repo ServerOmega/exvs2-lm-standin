@@ -23,7 +23,7 @@ public sealed class StandinConfig
     public const string DefaultFileName = "standin.json";
 
     /// <summary>IPv4 to bind, or "auto" = this PC's primary LAN IPv4 (interface with a default gateway).</summary>
-    public string Listen { get; set; } = "127.0.0.1";
+    public string Listen { get; set; } = AutoListen; // a settings file without "listen" means auto, never loopback
     public int Seats { get; set; } = MaxSeats;
     public int DiscoveryPort { get; set; } = DiscoveryPacket.DefaultPort;
     public int SessionPort { get; set; } = DiscoveryPacket.LmSessionPort;
@@ -38,9 +38,9 @@ public sealed class StandinConfig
     public List<string> AllowCabs { get; set; } = new();
     /// <summary>Log folder. Null/empty = the exe's folder.</summary>
     public string? LogDir { get; set; }
-    public string LogLevel { get; set; } = "debug";
+    public string LogLevel { get; set; } = "info";
     /// <summary>Log every datagram as hex (big: several MB per minute with 4 cabs).</summary>
-    public bool RawPackets { get; set; } = true;
+    public bool RawPackets { get; set; }
     /// <summary>Start a new log file when the current one reaches this size.</summary>
     public int LogMaxSizeMb { get; set; } = 20;
     /// <summary>Keep at most this many log files; older ones are deleted.</summary>
@@ -49,6 +49,8 @@ public sealed class StandinConfig
     public bool Headless { get; set; }
     /// <summary>Colour console lines (errors red, warnings yellow). Off for plain text.</summary>
     public bool ConsoleColors { get; set; } = true;
+    /// <summary>Show the technical event lines (ports, message ids, seats) on the console too.</summary>
+    public bool Verbose { get; set; }
 
     // ---- command-line only (advanced / experiments); never read from the file ----
     [JsonIgnore] public string? LogFile { get; set; }
@@ -88,7 +90,7 @@ public sealed class StandinConfig
             var where = ex.Path is { Length: > 0 } p ? $" at {p}" : "";
             var line = ex.LineNumber is long l ? $" (line {l + 1})" : "";
             var msg = ex.Message.Contains("could not be mapped", StringComparison.Ordinal)
-                ? $"unknown setting{where}; check the spelling against standin.example.json"
+                ? $"unknown setting{where}{line}; check the spelling against standin.advanced.example.json"
                 : $"invalid JSON or wrong value type{where}{line}: {FirstSentence(ex.Message)}";
             throw new ConfigException($"{source}: {msg}");
         }
@@ -160,7 +162,7 @@ public sealed class StandinConfig
         yield return $"allowCabs     : {(AllowCabs.Count == 0 ? "any" : string.Join(", ", AllowCabs))}";
         yield return $"log           : {logPath}";
         yield return $"logLevel      : {LogLevel}, rawPackets {(RawPackets ? "on" : "off")}, rotate at {LogMaxSizeMb} MB, keep {LogMaxFiles} files";
-        yield return $"mode          : {(Headless ? "headless (no command prompt)" : "interactive")}, colours {(ConsoleColors ? "on" : "off")}";
+        yield return $"mode          : {(Headless ? "headless (no command prompt)" : "interactive")}, colours {(ConsoleColors ? "on" : "off")}, details {(Verbose ? "on" : "off")}";
     }
 
     /// <summary>Settings that differ and can only take effect after a restart.</summary>
@@ -190,6 +192,7 @@ public sealed class StandinConfig
         if (now.LogMaxSizeMb != next.LogMaxSizeMb) r.Add($"logMaxSizeMb={next.LogMaxSizeMb}");
         if (now.LogMaxFiles != next.LogMaxFiles) r.Add($"logMaxFiles={next.LogMaxFiles}");
         if (now.ConsoleColors != next.ConsoleColors) r.Add($"consoleColors={(next.ConsoleColors ? "on" : "off")}");
+        if (now.Verbose != next.Verbose) r.Add($"verbose={(next.Verbose ? "on" : "off")}");
         return r;
     }
 }

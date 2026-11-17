@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using Exvs2LmStandin.Cli;
+using Exvs2LmStandin.Cli.Tui;
 using Exvs2LmStandin.Config;
 using Exvs2LmStandin.Discovery;
 using Exvs2LmStandin.Logging;
@@ -17,6 +18,18 @@ using Exvs2LmStandin.Ulg;
 
 // ---------- configuration: standin.json (optional) + command line ----------
 if (CommandLine.WantsHelp(args)) { Console.WriteLine(CommandLine.Usage); return 0; }
+var version = typeof(StandinConfig).Assembly.GetName().Version is { } ver ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "0.0.0";
+var canAsk = !Console.IsInputRedirected && !Console.IsOutputRedirected && !args.Contains("--headless");
+if (OperatingSystem.IsWindows()) { try { Console.OutputEncoding = System.Text.Encoding.UTF8; } catch { } }
+
+// Fatal startup problem: plain message plus a fix, and keep a double-clicked window open.
+int Fatal(params string[] lines)
+{
+    Console.Error.WriteLine();
+    foreach (var l in lines) Console.Error.WriteLine(l);
+    if (canAsk) { Console.Error.WriteLine(); Console.Error.WriteLine("Press Enter to close."); try { Console.ReadLine(); } catch { } }
+    return 2;
+}
 var configPath = Path.GetFullPath(CommandLine.ConfigPath(args) ?? Path.Combine(AppContext.BaseDirectory, StandinConfig.DefaultFileName));
 StandinConfig cfg;
 bool configFound;
@@ -27,24 +40,48 @@ try
 }
 catch (ConfigException ex)
 {
-    Console.Error.WriteLine($"Config error: {ex.Message}");
-    return 2;
+    return Fatal("There's a problem in your settings file:", "  " + ex.Message, "", "Fix it in a text editor, or delete standin.json to start with the defaults.");
 }
 
 var argErrors = CommandLine.Apply(cfg, args);
 var cfgErrors = argErrors.Concat(cfg.Validate()).ToList();
 if (cfgErrors.Count > 0)
 {
-    Console.Error.WriteLine($"Config error{(cfgErrors.Count > 1 ? "s" : "")} ({(configFound ? configPath : "defaults")} + command line):");
-    foreach (var e in cfgErrors) Console.Error.WriteLine($"  - {e}");
-    return 2;
+    return Fatal(new[] { $"There's a problem with these settings ({(configFound ? configPath : "defaults")} + command line):" }
+        .Concat(cfgErrors.Select(e => "  - " + e))
+        .Concat(new[] { "", "Fix them in standin.json (or on the command line) and start again." }).ToArray());
+}
+
+// First run (no standin.json, no --listen): find this PC's LAN IP by itself. If several adapters
+// qualify, ask once and offer to save the choice.
+var listenGiven = args.Contains("--listen");
+if (!configFound && !listenGiven)
+{
+    cfg.Listen = StandinConfig.AutoListen;
+    var choices = LanAddress.Qualifying(LanAddress.Enumerate()).ToList();
+    if (choices.Count > 1 && canAsk)
+    {
+        Console.WriteLine("EXVS2 Stand-in LM: first run. This PC has more than one network adapter:");
+        for (var i = 0; i < choices.Count; i++) Console.WriteLine($"  {i + 1}. {choices[i].Address,-16} {choices[i].Interface}");
+        Console.Write($"Which IP should your cabs use? [1-{choices.Count}, Enter = 1]: ");
+        var pick = Console.ReadLine()?.Trim();
+        var idx = int.TryParse(pick, out var pn) && pn >= 1 && pn <= choices.Count ? pn - 1 : 0;
+        cfg.Listen = choices[idx].Address.ToString();
+        Console.Write($"Save {cfg.Listen} to standin.json so you aren't asked again? [Y/n]: ");
+        var yn = Console.ReadLine()?.Trim().ToLowerInvariant();
+        if (yn is null or "" or "y" or "yes")
+        {
+            try { File.WriteAllText(configPath, ConfigFileWriter.SetValue(null, "listen", cfg.Listen)); configFound = true; Console.WriteLine($"Saved to {configPath}."); }
+            catch (Exception ex) { Console.WriteLine($"Couldn't save ({ex.Message}); using it for this run only."); }
+        }
+    }
 }
 
 IPAddress listen;
 if (string.Equals(cfg.Listen, StandinConfig.AutoListen, StringComparison.OrdinalIgnoreCase))
 {
     var picked = LanAddress.PickPrimary();
-    if (picked is null) { Console.Error.WriteLine("Config error: listen is \"auto\" but no LAN IPv4 with a gateway was found; set listen to an IP."); return 2; }
+    if (picked is null) return Fatal("No network connection was found on this PC.", "Connect to your network (cable or Wi-Fi), or set \"listen\" in standin.json to the IP your cabs use.");
     listen = picked;
 }
 else listen = IPAddress.Parse(cfg.Listen);
@@ -64,6 +101,8 @@ string? serialFile = string.IsNullOrWhiteSpace(cfg.LmSerialFile) ? null : cfg.Lm
 var allowCabs = cfg.BuildAllowList();
 var interactive = !cfg.Headless;
 var startedUtc = DateTime.UtcNow;
+var pendingRestart = new List<string>();
+StandinConfig? savedCfg = null; // what standin.json + command line say now (may include restart-only changes)
 
 // Relative paths in the config resolve against the config file's folder (normally the exe folder).
 var configDir = Path.GetDirectoryName(configPath)!;
@@ -76,21 +115,8 @@ LogLevels.TryParse(cfg.LogLevel, out var startLevel);
 StandinLog log;
 try { log = new StandinLog(logPath, logFamily, startLevel, cfg.RawPackets, (long)cfg.LogMaxSizeMb * 1024 * 1024, cfg.LogMaxFiles); }
 catch (Exception ex) { Console.Error.WriteLine($"Cannot open log {logPath}: {ex.Message}"); return 2; }
-var consoleLock = new object();
-var useColor = cfg.ConsoleColors && !Console.IsOutputRedirected;
-log.ConsoleSink = (level, line) =>
-{
-    lock (consoleLock)
-    {
-        try
-        {
-            if (useColor && level <= LogLevel.Warn) Console.ForegroundColor = level == LogLevel.Error ? ConsoleColor.Red : ConsoleColor.Yellow;
-            Console.WriteLine(line);
-        }
-        catch { }
-        finally { if (useColor && level <= LogLevel.Warn) { try { Console.ResetColor(); } catch { } } }
-    }
-};
+ConsoleUi? ui = null;
+log.ConsoleSink = (level, line) => ui?.Detail(line);
 var cabNames = new CabNames();
 var throttle = new EventThrottle(TimeSpan.FromSeconds(30));
 long selfEchoes = 0;
@@ -108,18 +134,27 @@ void Raw(string line) => log.Raw(line);
 var banner = $"EXVS2 LM stand-in {typeof(StandinConfig).Assembly.GetName().Version} (clean-room prototype)";
 log.Always(banner);
 foreach (var l in cfg.Describe(listen, configFound ? configPath : $"{configPath} (not found; defaults)", logPath)) log.Always("  " + l);
-lock (consoleLock)
-{
-    Console.WriteLine(banner);
-    foreach (var l in cfg.Describe(listen, configFound ? configPath : $"{configPath} (not found; defaults)", logPath)) Console.WriteLine("  " + l);
-    if (serialFile is not null && !File.Exists(serialFile)) Console.WriteLine($"  WARN lmSerialFile not found; using a blank serial");
-    Console.WriteLine(interactive ? "Type 'help' for commands." : "Headless: no command prompt; stop with Ctrl+C or by ending the process.");
-}
+if (serialFile is not null && !File.Exists(serialFile)) log.Always("WARN lmSerialFile not found; using a blank serial");
 
 log.Always($"start pid={Environment.ProcessId} listen={listen} discovery={basePort}+{seatCount - 1} session={sessionPort} announceMs={announceMs} respond={respond} group(fallback)={fallbackGroup} sessionMode={sessionMode} allowCab={allowCabs} (EXPERIMENTAL) tickMs={tickMs:F2} log={logPath}");
 
+// One stand-in per IP. The sockets use SO_REUSEADDR (so it can share ports with other programs
+// such as a cab running under Wine on the same PC), which would let a second copy bind silently.
+FileStream? instanceLock = null;
+try
+{
+    // FileShare.None takes an exclusive lock (flock on Linux) that the OS drops if we crash.
+    instanceLock = new FileStream(Path.Combine(Path.GetTempPath(), FriendlyText.InstanceLockName(listen.ToString()) + ".lock"),
+        FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+}
+catch (IOException) { return Fatal(FriendlyText.AlreadyRunning(listen.ToString())); }
+catch (Exception ex) { log.Warn($"single-instance check unavailable: {ex.Message}"); }
+GC.KeepAlive(instanceLock);
+
 var ports = Enumerable.Range(basePort, seatCount).Select(p => (ushort)p).Append(sessionPort).Distinct().ToList();
 var sockets = new Dictionary<ushort, UdpClient>();
+SocketException? bindError = null;
+ushort? bindErrorPort = null;
 foreach (var p in ports)
 {
     try
@@ -139,14 +174,39 @@ foreach (var p in ports)
     catch (Exception ex)
     {
         log.Error($"cannot bind UDP {listen}:{p}: {ex.Message}");
+        bindError ??= ex as SocketException;
+        bindErrorPort ??= p;
     }
 }
 
-if (!sockets.ContainsKey(basePort))
+// Linux/macOS: a socket bound to one IP does not receive broadcasts, so add receive-only
+// sockets bound to the broadcast address(es) on the same ports. Replies always go out from the
+// sockets bound to the stand-in's own IP. No-op on Windows.
+var broadcastSockets = new List<(ushort Port, UdpClient Socket)>();
+foreach (var baddr in BroadcastBinding.ExtraReceiveAddresses(listen, OperatingSystem.IsWindows(), BroadcastBinding.LocalMask(listen)))
+{
+    foreach (var p in ports)
+    {
+        try
+        {
+            var b = new UdpClient(AddressFamily.InterNetwork);
+            b.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            b.Client.Bind(new IPEndPoint(baddr, p));
+            broadcastSockets.Add((p, b));
+            Log($"bound udp {baddr}:{p} (broadcast receive)");
+        }
+        catch (Exception ex)
+        {
+            log.Warn($"cannot bind broadcast receive {baddr}:{p}: {ex.Message}; cabs on this LAN may not find the stand-in");
+        }
+    }
+}
+
+if (!sockets.ContainsKey(basePort) || bindError is not null)
 {
     log.Error($"discovery port {basePort} not bound on {listen}; is the IP on this PC and is another LM running? Exiting.");
     log.Dispose();
-    return 1;
+    return Fatal(FriendlyText.BindFailure(listen.ToString(), bindErrorPort ?? basePort, bindError?.SocketErrorCode));
 }
 
 var discoverySocket = sockets[basePort];
@@ -166,6 +226,9 @@ uint outboundSeq = 1;
 var seqLock = new object();
 var cts = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+// SIGTERM (systemd stop, `kill`, docker stop) shuts down cleanly like Ctrl+C. Works on Windows too (console close).
+using var sigTerm = System.Runtime.InteropServices.PosixSignalRegistration.Create(
+    System.Runtime.InteropServices.PosixSignal.SIGTERM, c => { c.Cancel = true; cts.Cancel(); });
 
 var cabSessionPorts = new ConcurrentDictionary<string, IPEndPoint>();
 var links = new ConcurrentDictionary<string, LinkState>();
@@ -192,6 +255,7 @@ async Task Send(UdpClient s, ushort localPort, byte[] data, IPEndPoint to, strin
     catch (Exception ex)
     {
         log.Error($"SEND FAILED lp={localPort} to={to} why={why}: {ex.Message}");
+        if (throttle.Allow($"sendfail:{to.Address}", out _)) ui?.Notify(FriendlyText.SendFailed(to.Address.ToString()), LogLevel.Warn);
     }
 }
 
@@ -203,6 +267,7 @@ void StartTicks(LinkState link)
     link.Ticking = true;
     link.ConnectedUtc = DateTime.UtcNow;
     EventOnce($"conn:{link.Peer}", EventText.Connected(CabLabel(link.Peer), EventText.Seat(link.Peer), link.Peer.Address));
+    ui?.Notify(FriendlyText.Joined(cabNames.Number(link.Peer), link.Peer.Address.ToString()));
     Log($"LINK established peer={link.Peer} ch={link.Channel} acceptTail={link.AcceptTail} -> starting 60Hz link frames");
     _ = Task.Run(() => TickLoop(link));
 }
@@ -218,6 +283,7 @@ async Task TickLoop(LinkState link)
             if ((DateTime.UtcNow - link.LastActivityUtc).TotalSeconds > idleStopSeconds)
             {
                 log.Event(EventText.Disconnected(CabLabel(link.Peer), $"timeout, no packets for {idleStopSeconds}s"));
+                ui?.Notify(FriendlyText.Left(cabNames.Number(link.Peer), idleStopSeconds), LogLevel.Warn);
                 Log($"LINK stop peer={link.Peer} (sent {link.TicksSent} ticks)");
                 links.TryRemove(link.Peer.ToString(), out _);
                 return;
@@ -321,7 +387,7 @@ async Task HandleSession(ushort localPort, UdpClient s, IPEndPoint from, byte[] 
                 {
                     Log($"  control kind=0 type={ctl.Type} flag={ctl.Flag} size={ctl.Payload.Length}");
                     Touch(link, $"control {ctl.Type}");
-                    if (ctl.Type == 3 && ctl.Flag == 0) log.Event(EventText.ExitSave(CabLabel(from)));
+                    if (ctl.Type == 3 && ctl.Flag == 0) { log.Event(EventText.ExitSave(CabLabel(from))); ui?.Notify(FriendlyText.ExitSave(cabNames.Number(from))); }
                     if (ctl.Type == ControlMessages.TypeHello && ctl.Flag == 0)
                     {
                         link.ConnParam = ctl.U32(32);
@@ -338,7 +404,7 @@ async Task HandleSession(ushort localPort, UdpClient s, IPEndPoint from, byte[] 
                 {
                     Log($"  ulg id={ulg.Id} flag={ulg.Flag} bodyLen={ulg.Body.Length}");
                     Touch(link, EventText.MessageName(ulg.Id) + (ulg.Id == 8 && rec.Payload.Length > 28 ? $" ({EventText.StatusName(rec.Payload[28])})" : ""));
-                    if (ulg.Id == 11 && ulg.Flag == 0) { link.Cards++; log.Event(EventText.CardInserted(CabLabel(from))); }
+                    if (ulg.Id == 11 && ulg.Flag == 0) { link.Cards++; log.Event(EventText.CardInserted(CabLabel(from))); ui?.Notify(FriendlyText.CardIn(cabNames.Number(from))); }
                     if (ulg.Id == 8 && rec.Payload.Length > 28)
                     {
                         var st = rec.Payload[28];
@@ -401,6 +467,7 @@ async Task HandleSession(ushort localPort, UdpClient s, IPEndPoint from, byte[] 
         {
             // Cab went back to connect requests: reset and accept again.
             EventOnce($"reconn:{from}", EventText.Reconnecting(CabLabel(from)));
+            ui?.Notify(FriendlyText.Reconnecting(cabNames.Number(from)));
             link.Ticking = false;
             lock (link) { link.ResetSession(); }
         }
@@ -463,6 +530,12 @@ async Task ReceiveLoop(ushort localPort, UdpClient s)
 
         if (DiscoveryPacket.TryParse(data, out var announce))
         {
+            if (announce.IsLm)
+            {
+                // Another LM (real or stand-in) on this LAN: cabs get 21-11.
+                if (throttle.Allow($"otherlm:{from.Address}", out _)) { log.Warn($"another LM announcing from {from.Address}"); ui?.ShowError(FriendlyText.AnotherLm(from.Address.ToString())); }
+                continue;
+            }
             Log($"  discovery announcer={announce.Address}:{announce.Port} flag={announce.Flag} group={announce.Group} role={announce.Role} index={announce.TerminalIndex} sessionPort={announce.SessionPort}");
             if (!respond) continue;
             var reply = discovery.TryBuildReply(data, out var cab);
@@ -477,7 +550,7 @@ async Task ReceiveLoop(ushort localPort, UdpClient s)
 
         if (localPort == sessionPort && sessionSocket is not null)
         {
-            await HandleSession(localPort, s, from, data);
+            await HandleSession(localPort, sessionSocket, from, data);
         }
     }
 }
@@ -504,39 +577,15 @@ async Task AnnounceLoop()
     }
 }
 
-// ---------- interactive command prompt ----------
-void Say(string text) { lock (consoleLock) { try { Console.WriteLine(text); } catch { } } }
-
-void PrintStatus()
-{
-    var up = DateTime.UtcNow - startedUtc;
-    var active = links.Values.Where(l => l.Ticking).ToList();
-    Say($"uptime {(int)up.TotalHours}h{up.Minutes:D2}m{up.Seconds:D2}s | listen {listen} | discovery {basePort}-{basePort + seatCount - 1} | session {sessionPort}");
-    Say($"seats used {active.Count}/{seatCount} | cabs seen {cabSessionPorts.Count} | own broadcast echoes {Interlocked.Read(ref selfEchoes)} | log {log.CurrentPath} (level {LogLevels.Names[(int)log.Level]}, raw {(log.RawPackets ? "on" : "off")})");
-    foreach (var l in links.Values.OrderBy(l => l.Peer.Port))
-        Say($"  {CabLabel(l.Peer),-7} {l.Peer,-22} {(l.Ticking ? "linked" : "connecting"),-10} unacked {l.Unacked.Count,3}  last packet {Age(l.LastActivityUtc)} ago");
-    if (links.IsEmpty) Say("  no cabs connected");
-}
-
-void PrintCabs()
-{
-    if (links.IsEmpty) { Say("no cabs connected"); return; }
-    Say($"{"cab",-7}{"seat",-5}{"address",-22}{"link",-11}{"age",-9}{"cards",-6}{"status",-20}last message");
-    foreach (var l in links.Values.OrderBy(l => l.Peer.Port))
-    {
-        var idx = l.Peer.Port - DiscoveryPacket.ClientSessionPortBase;
-        Say($"{CabLabel(l.Peer),-7}{(idx is >= 0 and < StandinConfig.MaxSeats ? idx.ToString(CultureInfo.InvariantCulture) : "?"),-5}{l.Peer,-22}{(l.Ticking ? "linked" : "connecting"),-11}{Age(l.ConnectedUtc),-9}{l.Cards,-6}{(l.State is { } st ? EventText.StatusName(st) : "-"),-20}{l.LastMsg ?? "-"} ({Age(l.LastMsgUtc)} ago)");
-    }
-}
-
-void Reload()
+// ---------- console UI ----------
+string Reload()
 {
     StandinConfig next;
     bool found;
     try { (next, found) = StandinConfig.Load(configPath); }
-    catch (ConfigException ex) { Say($"reload failed, nothing changed: {ex.Message}"); return; }
+    catch (ConfigException ex) { return $"Reload failed, nothing changed: {ex.Message}"; }
     var errs = CommandLine.Apply(next, args).Concat(next.Validate()).ToList();
-    if (errs.Count > 0) { Say("reload failed, nothing changed:"); foreach (var e in errs) Say($"  - {e}"); return; }
+    if (errs.Count > 0) return "Reload failed, nothing changed: " + string.Join("; ", errs);
     if (!string.IsNullOrWhiteSpace(next.LmSerialFile)) next.LmSerialFile = Resolve(next.LmSerialFile);
     var live = StandinConfig.LiveChanges(cfg, next);
     var restart = StandinConfig.RestartRequired(cfg, next);
@@ -548,15 +597,22 @@ void Reload()
     allowCabs = next.BuildAllowList();
     discovery.AllowedCabs = allowCabs;
     announceMs = next.AnnounceIntervalMs;
-    useColor = next.ConsoleColors && !Console.IsOutputRedirected;
-    // Keep the running values for restart-only settings so status/describe stay truthful.
-    next.Listen = cfg.Listen; next.Seats = cfg.Seats; next.DiscoveryPort = cfg.DiscoveryPort; next.SessionPort = cfg.SessionPort;
-    next.Group = cfg.Group; next.SessionMode = cfg.SessionMode; next.LmSerialFile = cfg.LmSerialFile; next.LogDir = cfg.LogDir; next.Headless = cfg.Headless;
+    if (ui is not null)
+    {
+        ui.Verbose = next.Verbose;
+        if (next.ConsoleColors != cfg.ConsoleColors) ui.SetColors(PickColors(next.ConsoleColors));
+    }
+    // Keep the running values for restart-only settings so status stays truthful; the file has the new ones.
+    savedCfg = next.Clone();
+    var keep = cfg;
+    next.Listen = keep.Listen; next.Seats = keep.Seats; next.DiscoveryPort = keep.DiscoveryPort; next.SessionPort = keep.SessionPort;
+    next.Group = keep.Group; next.SessionMode = keep.SessionMode; next.LmSerialFile = keep.LmSerialFile; next.LogDir = keep.LogDir; next.Headless = keep.Headless;
+    pendingRestart = restart.Count > 0 ? restart : pendingRestart;
     cfg = next;
-    Say($"reloaded {(found ? configPath : configPath + " (not found; defaults + command line)")}");
-    Say(live.Count == 0 ? "  applied live: nothing changed" : $"  applied live: {string.Join(", ", live)}");
-    if (restart.Count > 0) Say($"  needs a restart to take effect: {string.Join(", ", restart)}");
-    log.Always($"reload: live [{string.Join(", ", live)}] restart-needed [{string.Join(", ", restart)}]");
+    log.Always($"reload ({(found ? configPath : "no file")}): live [{string.Join(", ", live)}] restart-needed [{string.Join(", ", restart)}]");
+    var parts = new List<string> { live.Count == 0 ? "Reloaded; nothing to apply live." : $"Applied: {string.Join(", ", live)}." };
+    if (restart.Count > 0) parts.Add($"Restart to use: {string.Join(", ", restart)}.");
+    return string.Join(" ", parts);
 }
 
 void StartPrompt()
@@ -569,44 +625,97 @@ void StartPrompt()
             try { line = Console.ReadLine(); }
             catch (Exception ex) { log.Warn($"command prompt stopped ({ex.Message}); still running"); return; }
             if (line is null) { log.Event("stdin closed; command prompt off (still running; stop with Ctrl+C)"); return; }
-            var c = ConsoleCommand.Parse(line);
-            try
-            {
-                switch (c.Kind)
-                {
-                    case CommandKind.None: break;
-                    case CommandKind.Help: Say(ConsoleCommand.HelpText); break;
-                    case CommandKind.Status: PrintStatus(); break;
-                    case CommandKind.Cabs: PrintCabs(); break;
-                    case CommandKind.Log:
-                        log.RawPackets = c.Arg == "on";
-                        Say($"raw packet logging {c.Arg} ({log.CurrentPath})");
-                        log.Always($"raw packet logging {c.Arg} (console)");
-                        break;
-                    case CommandKind.LogLevel:
-                        LogLevels.TryParse(c.Arg, out var lv);
-                        log.Level = lv;
-                        Say($"log level {c.Arg}");
-                        log.Always($"log level {c.Arg} (console)");
-                        break;
-                    case CommandKind.Reload: Reload(); break;
-                    case CommandKind.Clear: lock (consoleLock) { try { Console.Clear(); } catch { } } break;
-                    case CommandKind.Quit: Say("stopping..."); cts.Cancel(); return;
-                    case CommandKind.Invalid: Say(c.Error!); break;
-                }
-            }
-            catch (Exception ex) { Say($"command failed: {ex.Message}"); }
+            try { if (!ui!.Input(line)) { cts.Cancel(); return; } }
+            catch (Exception ex) { ui?.Notify($"That didn't work: {ex.Message}", LogLevel.Error); }
         }
     }) { IsBackground = true, Name = "standin-prompt" };
     t.Start();
 }
 
+IReadOnlyList<CabRow> CabRows() => links.Values
+    .Select(l => new CabRow(cabNames.Number(l.Peer), l.Peer.Address.ToString(), EventText.Seat(l.Peer), l.Ticking, l.State, l.Cards,
+        l.ConnectedUtc is { } c ? DateTime.UtcNow - c : null))
+    .OrderBy(r => r.Number).ToList();
+
+IReadOnlyList<string> InfoLines()
+{
+    var up = DateTime.UtcNow - startedUtc;
+    var list = new List<string>
+    {
+        $"uptime {(int)up.TotalHours}h{up.Minutes:D2}m | listen {listen} | discovery {basePort}-{basePort + seatCount - 1} | session {sessionPort}",
+        $"seats used {links.Values.Count(l => l.Ticking)}/{seatCount} | cabs seen {cabSessionPorts.Count} | own broadcast echoes {Interlocked.Read(ref selfEchoes)}",
+        $"log {log.CurrentPath} (level {LogLevels.Names[(int)log.Level]}, raw {(log.RawPackets ? "on" : "off")})",
+    };
+    foreach (var l in links.Values.OrderBy(l => l.Peer.Port))
+        list.Add($"{CabLabel(l.Peer),-7} {l.Peer,-22} {(l.Ticking ? "linked" : "connecting"),-10} unacked {l.Unacked.Count,3} last {l.LastMsg ?? "-"} ({Age(l.LastMsgUtc)} ago)");
+    return list;
+}
+
+string? HostCommand(ConsoleCommand c)
+{
+    switch (c.Kind)
+    {
+        case CommandKind.Log:
+            log.RawPackets = c.Arg == "on";
+            log.Always($"raw packet logging {c.Arg} (console)");
+            return $"Raw packet logging {c.Arg} (log file only).";
+        case CommandKind.LogLevel:
+            LogLevels.TryParse(c.Arg, out var lv);
+            log.Level = lv;
+            log.Always($"log level {c.Arg} (console)");
+            return $"Log detail set to {c.Arg}.";
+        case CommandKind.Reload: return Reload();
+        case CommandKind.Details: cfg.Verbose = ui!.Verbose; return null;
+        default: return null;
+    }
+}
+
+SaveResult SaveSetting(SettingDef def, StandinConfig next)
+{
+    try
+    {
+        var text = File.Exists(configPath) ? File.ReadAllText(configPath) : null;
+        File.WriteAllText(configPath, ConfigFileWriter.SetValue(text, def.Key, def.FileValue(next)));
+    }
+    catch (Exception ex) { return new SaveResult(false, $"Couldn't save to {configPath}: {ex.Message}"); }
+    log.Always($"settings menu: {def.Key} saved");
+    var msg = Reload();
+    var overridden = CommandLine.Overrides(args, def.Key);
+    return new SaveResult(true, (def.Live ? "Applied now." : "Restart the stand-in to use it.")
+        + (overridden ? " (The command line overrides this while it's running.)" : "")
+        + (msg.StartsWith("Reload failed", StringComparison.Ordinal) ? " " + msg : ""));
+}
+
+var vtOk = WindowsConsole.TryEnableVt();
+ColorMode PickColors(bool consoleColors) =>
+    Ansi.Detect(consoleColors, Console.IsOutputRedirected, Environment.GetEnvironmentVariable, OperatingSystem.IsWindows(), vtOk);
+
+var mode = PickColors(cfg.ConsoleColors);
+(int, int) WindowSize() { try { return (Console.WindowWidth > 0 ? Console.WindowWidth : 80, Console.WindowHeight > 0 ? Console.WindowHeight : 25); } catch { return (80, 25); } }
+ui = new ConsoleUi(Console.Out, mode, fullScreen: interactive && !Console.IsOutputRedirected && !Console.IsInputRedirected, new UiSource
+{
+    Version = version,
+    Listen = () => listen.ToString(),
+    Seats = () => seatCount,
+    Cabs = CabRows,
+    Info = InfoLines,
+    Command = HostCommand,
+    NewSettingsMenu = () => new SettingsMenu(() => savedCfg ?? cfg, () => LanAddress.Qualifying(LanAddress.Enumerate()).Select(c => (c.Interface, c.Address)).ToList(), SaveSetting, configPath),
+}, WindowSize) { Verbose = cfg.Verbose, Headless = !interactive };
+log.Always($"console: mode={mode} fullscreen={ui.FullScreen} vt={vtOk}");
+ui.Start();
+
 var tasks = sockets.Select(kv => ReceiveLoop(kv.Key, kv.Value)).ToList();
+tasks.AddRange(broadcastSockets.Select(b => ReceiveLoop(b.Port, b.Socket)));
 tasks.Add(AnnounceLoop());
 if (interactive) StartPrompt();
 await Task.WhenAll(tasks);
+ui.Stop();
 log.Event("stopping");
+Console.WriteLine("EXVS2 Stand-in LM stopped.");
 foreach (var s in sockets.Values) { try { s.Dispose(); } catch { } }
+foreach (var (_, b) in broadcastSockets) { try { b.Dispose(); } catch { } }
+instanceLock?.Dispose();
 log.Dispose();
 return 0;
 

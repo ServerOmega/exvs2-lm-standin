@@ -1,18 +1,7 @@
 {
+  // The IP your cabs use for the LM. "auto" picks this PC's main LAN IP.
   "listen": "auto",
-  "seats": 16,
-  "discoveryPort": 49000,
-  "sessionPort": 48000,
-  "announceIntervalMs": 5000,
-  "group": 3,
-  "sessionMode": "respond",
-  "lmSerialFile": null,
-  "allowCabs": [],
-  "logDir": "logs",
-  "logLevel": "info",
-  "rawPackets": false,
-  "logMaxSizeMb": 20,
-  "logMaxFiles": 10,
-  "headless": false,
-  "consoleColors": true
+  // How many cabs can join (1-16).
+  "seats": 16
+  // Everything else is optional: see standin.advanced.example.json or type "settings" in the app.
 }

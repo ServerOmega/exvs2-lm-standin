@@ -10,14 +10,15 @@ public class ConfigTests
     public void Defaults_MatchOldBehaviour_AndAreValid()
     {
         var c = new StandinConfig();
-        Assert.Equal("127.0.0.1", c.Listen);
+        Assert.Equal("auto", c.Listen);
         Assert.Equal(16, c.Seats);
         Assert.Equal(49000, c.DiscoveryPort);
         Assert.Equal(48000, c.SessionPort);
         Assert.Equal(5000, c.AnnounceIntervalMs);
         Assert.Equal(3u, c.Group);
         Assert.Equal("respond", c.SessionMode);
-        Assert.True(c.RawPackets);
+        Assert.False(c.RawPackets);        // beginner default: no hex in the log
+        Assert.Equal("info", c.LogLevel);
         Assert.False(c.Headless);
         Assert.Empty(c.Validate());
     }
@@ -39,6 +40,26 @@ public class ConfigTests
         Assert.Empty(c.Validate());
         Assert.Equal("auto", c.Listen);
         Assert.False(c.RawPackets);
+    }
+
+    [Fact]
+    public void AdvancedExampleFile_HasEverySetting()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "standin.advanced.example.json");
+        var (c, found) = StandinConfig.Load(path);
+        Assert.True(found);
+        Assert.Empty(c.Validate());
+        var keys = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path)).RootElement.EnumerateObject().Select(p => p.Name).OrderBy(k => k);
+        var all = System.Text.Json.JsonDocument.Parse(new StandinConfig().ToJson()).RootElement.EnumerateObject().Select(p => p.Name).OrderBy(k => k);
+        Assert.Equal(all, keys);
+    }
+
+    [Fact]
+    public void UnknownKey_ReportsLineNumber()
+    {
+        var ex = Assert.Throws<ConfigException>(() => StandinConfig.FromJson("{\n  \"listen\": \"auto\",\n  \"seets\": 4\n}"));
+        Assert.Contains("seets", ex.Message);
+        Assert.Contains("line 3", ex.Message);
     }
 
     [Fact]
@@ -158,11 +179,11 @@ public class ConfigTests
     {
         var a = new StandinConfig();
         var b = a.Clone();
-        b.LogLevel = "info"; b.RawPackets = false; b.AllowCabs.Add("192.168.1.69"); b.Seats = 4; b.Listen = "auto"; b.Group = 1;
+        b.LogLevel = "debug"; b.RawPackets = true; b.AllowCabs.Add("192.168.1.69"); b.Seats = 4; b.Listen = "192.168.1.50"; b.Group = 1;
         Assert.Equal(new[] { "listen", "seats", "group" }, StandinConfig.RestartRequired(a, b));
         var live = StandinConfig.LiveChanges(a, b);
-        Assert.Contains("logLevel=info", live);
-        Assert.Contains("rawPackets=off", live);
+        Assert.Contains("logLevel=debug", live);
+        Assert.Contains("rawPackets=on", live);
         Assert.Contains(live, l => l.StartsWith("allowCabs="));
     }
 

@@ -49,8 +49,12 @@ public class ConsoleTests
     [Fact]
     public void HelpText_ListsEveryCommand()
     {
-        foreach (var w in new[] { "help", "status", "cabs", "log on|off", "loglevel", "reload", "clear", "quit", "exit" })
+        foreach (var w in new[] { "help", "status", "cabs", "settings", "quit", "help advanced" })
             Assert.Contains(w, ConsoleCommand.HelpText);
+        foreach (var w in new[] { "details on|off", "log on|off", "loglevel", "reload", "clear" })
+            Assert.Contains(w, ConsoleCommand.HelpAdvancedText);
+        // The short help stays short.
+        Assert.DoesNotContain("loglevel", ConsoleCommand.HelpText);
     }
 
     [Fact]
