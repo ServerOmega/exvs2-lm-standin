@@ -32,6 +32,8 @@ public sealed class RelayOptions
     public int InjectJitterMs { get; init; }
     public double TickMs { get; init; } = 1000.0 / 60;
     public int IdleSeconds { get; init; } = 120;
+    /// <summary>Local address for the hub connection (multi-homed hosts; tests). Null: any.</summary>
+    public IPAddress? HubLocalAddress { get; init; }
     /// <summary>Named LM to join on the hub (null = the hub's default).</summary>
     public string? Lm { get; init; }
     /// <summary>Join code for a private LM. Never logged.</summary>
@@ -73,6 +75,9 @@ public sealed class RelayNode : IAsyncDisposable
         public string? RefusedWhy { get; set; }
         /// <summary>Asked the hub for a seat again after a refusal; log when it answers.</summary>
         public bool Retrying { get; set; }
+        /// <summary>The key this cab had before its link reset: told to the hub as down only after the cab
+        /// is up again under its new key, so its seat is never free in between.</summary>
+        public ushort? StaleKey { get; set; }
     }
 
     /// <summary>CabUp plus the cab's remembered state, for a hub that has not seen it (call under _lock).</summary>
@@ -149,7 +154,11 @@ public sealed class RelayNode : IAsyncDisposable
         TunnelMessage? down = null;
         lock (_lock)
         {
-            if (_cabs.Remove(d.Holder.ToString(), out var old) && old.Up) { _byKey.Remove(old.Key); down = TunnelMessage.CabDown(old.Key); }
+            if (_cabs.Remove(d.Holder.ToString(), out var old))
+            {
+                if (old.Up) { _byKey.Remove(old.Key); down = TunnelMessage.CabDown(old.Key); }
+                else if (old.StaleKey is ushort sk) down = TunnelMessage.CabDown(sk);
+            }
         }
         if (down is not null) SendToHub(down);
         _o.Warn($"seat {d.Seat} taken over by the cab at {cab.Address}; dropped the cab at {d.Holder.Address} (seat conflict = replace)");
@@ -273,7 +282,7 @@ public sealed class RelayNode : IAsyncDisposable
             if (input.Reply is not null) sends.Add(input.Reply);
             if (input.Reset && cab.Up)
             {
-                toHub.Add(TunnelMessage.CabDown(cab.Key));
+                cab.StaleKey ??= cab.Key; // CabDown after the new CabUp (or when the cab goes quiet)
                 _byKey.Remove(cab.Key);
                 cab.Up = false;
                 cab.Local = NewLocalApp();
@@ -288,6 +297,7 @@ public sealed class RelayNode : IAsyncDisposable
                 cab.Up = true;
                 _byKey[cab.Key] = cab;
                 toHub.Add(TunnelMessage.CabUp(cab.Key, from.Address, (ushort)from.Port));
+                if (cab.StaleKey is ushort sk) { toHub.Add(TunnelMessage.CabDown(sk)); cab.StaleKey = null; }
                 var seat = Exvs2LmStandin.Session.SeatGuard.SeatOf(from);
                 _o.Info($"cab {from.Address} joined{(seat is int st ? $" (seat {st})" : "")}");
             }
@@ -373,6 +383,7 @@ public sealed class RelayNode : IAsyncDisposable
                             _cabs.Remove(key);
                             _seats.Release(cab.Link.Peer);
                             if (cab.Up) { _byKey.Remove(cab.Key); gone.Add(TunnelMessage.CabDown(cab.Key)); }
+                            if (cab.StaleKey is ushort sk) gone.Add(TunnelMessage.CabDown(sk));
                             _o.Info($"cab {cab.Link.Peer.Address} left (no packets for {_o.IdleSeconds} s)");
                             continue;
                         }
@@ -427,6 +438,7 @@ public sealed class RelayNode : IAsyncDisposable
             try
             {
                 tcp = new TcpClient { NoDelay = true };
+                if (_o.HubLocalAddress is { } bindTo) tcp.Client.Bind(new IPEndPoint(bindTo, 0));
                 using (var c = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token))
                 {
                     c.CancelAfter(10_000);
