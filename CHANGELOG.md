@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **`relay list-lms --json` / `relay seats --json`** for the launcher's seat map: one versioned JSON
+  line (`{"v":1,"ok":true,"relayId":..,"lms":[..]}`, or `ok:false` with `auth|timeout|unreachable`).
+  Same data as the text tables: relay names and since-times, never codes or IPs (the error
+  line leaves out the hub address too).
+
 Linux version and a friendlier, game-style console.
 
 - **Linux builds** (linux-x64 and linux-arm64, self-contained single file). Tested on Linux with
