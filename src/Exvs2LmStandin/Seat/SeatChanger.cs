@@ -1,0 +1,203 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Text.Json.Serialization;
+
+namespace Exvs2LmStandin.Seat;
+
+/// <summary>Relay settings for "let my matchmaking server change my terminal number". Off unless turned on.</summary>
+public sealed class SeatChangeOptions
+{
+    /// <summary>Off (default): every seat change request is refused and nothing is read beyond the status.</summary>
+    public bool AllowSeatChange { get; init; }
+    /// <summary>The cab's testmode_pcb.json, its game folder, or null (not configured).</summary>
+    public string? PcbConfigPath { get; init; }
+
+    /// <summary>Relay config JSON <c>{"allowSeatChange":true,"pcbConfigPath":"..."}</c> (null = none), then the flags win.</summary>
+    public static SeatChangeOptions From(string? configJson, bool? allowFlag, string? pcbFlag)
+    {
+        bool allow = false; string? pcb = null;
+        if (configJson is not null)
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(configJson, new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) throw new ArgumentException("relay config must be a JSON object");
+            foreach (var p in doc.RootElement.EnumerateObject())
+            {
+                if (p.Name.Equals("allowSeatChange", StringComparison.OrdinalIgnoreCase)) allow = p.Value.ValueKind == System.Text.Json.JsonValueKind.True;
+                else if (p.Name.Equals("pcbConfigPath", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == System.Text.Json.JsonValueKind.String) pcb = p.Value.GetString();
+            }
+        }
+        if (allowFlag is bool f) allow = f;
+        if (pcbFlag is not null) pcb = pcbFlag;
+        return new SeatChangeOptions { AllowSeatChange = allow, PcbConfigPath = string.IsNullOrWhiteSpace(pcb) ? null : pcb };
+    }
+}
+
+/// <summary>What the relay tells the hub: a status, or the answer to one request (Id).</summary>
+public sealed record SeatReport(
+    [property: JsonPropertyName("id")] string? Id,
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("message")] string? Message,
+    [property: JsonPropertyName("allow")] bool Allow,
+    [property: JsonPropertyName("configured")] bool Configured,
+    [property: JsonPropertyName("cabSeat")] int? CabSeat,
+    [property: JsonPropertyName("cabRunning")] bool CabRunning);
+
+/// <summary>Hub to relay: report status, or set the terminal number.</summary>
+public sealed record SeatCommand(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("op")] string Op,
+    [property: JsonPropertyName("seat")] int? Seat);
+
+/// <summary>Status words shared by relay, hub, CLI and web.</summary>
+public static class SeatStatus
+{
+    public const string Ok = "Ok";               // set (or already set)
+    public const string Status = "Status";       // answer to a status op
+    public const string Off = "SeatChangeOff";   // relay setting is off
+    public const string NotConfigured = "NotConfigured";
+    public const string CabRunning = "CabRunning";
+    public const string BadFile = "BadFile";
+    public const string BadSeat = "BadSeat";
+    public const string WriteFailed = "WriteFailed";
+    // hub side
+    public const string RelayOffline = "RelayOffline";
+    public const string Unsupported = "Unsupported";
+    public const string WrongLm = "WrongLm";
+    public const string SeatTaken = "SeatTaken";
+    public const string SeatHeld = "SeatHeld";
+    public const string LmFull = "LmFull";
+    public const string Timeout = "Timeout";
+    public const string NotAllowed = "NotAllowed";
+    public const string Invalid = "Invalid";
+}
+
+/// <summary>Is the cab of this game folder running? A game process from that folder, or a live link from this PC on its seat.</summary>
+public interface ICabRunningCheck
+{
+    /// <summary>Null = not running; otherwise why it counts as running.</summary>
+    string? Running(string? gameRoot, int? seat);
+}
+
+/// <summary>
+/// Default check. A cab counts as running when:
+/// <list type="bullet">
+/// <item>a process whose name starts with "vsac" (vsac29_Release, vsac29_Release_LM, ...) runs from the cab's game
+/// folder; if that process's path can't be read, it counts as running too (safe side). On Linux, Wine/Proton
+/// processes are matched by "vsac" in the command line.</item>
+/// <item>or this relay has a live session link on the cab's current seat from an address of this PC.</item>
+/// </list>
+/// </summary>
+public sealed class DefaultCabRunningCheck(Func<int, IReadOnlyList<IPAddress>> liveLinksOnSeat) : ICabRunningCheck
+{
+    public string? Running(string? gameRoot, int? seat)
+    {
+        if (GameProcess(gameRoot) is { } p) return p;
+        if (seat is int s)
+        {
+            var local = LocalAddresses();
+            if (liveLinksOnSeat(s).Any(a => local.Contains(a))) return $"a cab on seat {s} from this PC is connected";
+        }
+        return null;
+    }
+
+    public static string? GameProcess(string? gameRoot)
+    {
+        var root = gameRoot is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(gameRoot));
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (var p in Process.GetProcesses())
+            {
+                using (p)
+                {
+                    string name;
+                    try { name = p.ProcessName; } catch { continue; }
+                    if (!name.StartsWith("vsac", StringComparison.OrdinalIgnoreCase)) continue;
+                    string? path = null;
+                    try { path = p.MainModule?.FileName; } catch { }
+                    if (path is null || root is null) return $"the game ({name}) is running";
+                    var dir = Path.GetDirectoryName(Path.GetFullPath(path)) ?? "";
+                    if (dir.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return $"the game ({name}) is running from this cab's folder";
+                }
+            }
+            return null;
+        }
+        try
+        {
+            foreach (var d in Directory.EnumerateDirectories("/proc"))
+            {
+                if (!int.TryParse(Path.GetFileName(d), out _)) continue;
+                string cmd;
+                try { cmd = File.ReadAllText(Path.Combine(d, "cmdline")).Replace('\0', ' '); } catch { continue; }
+                if (cmd.Contains("vsac", StringComparison.OrdinalIgnoreCase)) return "the game (vsac) is running";
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static HashSet<IPAddress> LocalAddresses()
+    {
+        var set = new HashSet<IPAddress> { IPAddress.Loopback };
+        try
+        {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                foreach (var u in ni.GetIPProperties().UnicastAddresses)
+                    set.Add(u.Address.IsIPv4MappedToIPv6 ? u.Address.MapToIPv4() : u.Address);
+        }
+        catch { }
+        return set;
+    }
+}
+
+/// <summary>
+/// The relay's half of a web seat change. Changes exactly one thing, the terminal number in the configured
+/// testmode_pcb.json, and only when allowed, configured, and the cab is closed. Runs nothing.
+/// </summary>
+public sealed class SeatChanger(SeatChangeOptions options, ICabRunningCheck running, Func<DateTime>? now = null)
+{
+    public SeatChangeOptions Options { get; } = options;
+    private readonly object _gate = new();
+
+    public string? PcbFile => Options.PcbConfigPath is { Length: > 0 } p ? PcbSeatFile.Resolve(p) : null;
+
+    public SeatReport Handle(SeatCommand cmd)
+    {
+        lock (_gate)
+            return cmd.Op == "set" ? Set(cmd.Id, cmd.Seat) : Status(cmd.Id);
+    }
+
+    public SeatReport Status(string? id = null)
+    {
+        var file = PcbFile;
+        if (file is null) return new(id, SeatStatus.Status, "no pcbConfigPath", Options.AllowSeatChange, false, null, false);
+        var read = PcbSeatFile.Read(file);
+        if (!read.Ok) return new(id, SeatStatus.Status, read.Message, Options.AllowSeatChange, false, null, false);
+        var run = running.Running(PcbSeatFile.GameRoot(file), read.Seat);
+        return new(id, SeatStatus.Status, run, Options.AllowSeatChange, true, read.Seat, run is not null);
+    }
+
+    private SeatReport Set(string id, int? seat)
+    {
+        SeatReport R(string status, string msg, int? cabSeat = null, bool configured = true, bool run = false) =>
+            new(id, status, msg, Options.AllowSeatChange, configured, cabSeat, run);
+        if (!Options.AllowSeatChange) return R(SeatStatus.Off, "seat change is off in this relay", configured: PcbFile is not null);
+        if (seat is not int s || s is < PcbSeatFile.MinSeat or > PcbSeatFile.MaxSeat) return R(SeatStatus.BadSeat, "seat must be 1-16");
+        var file = PcbFile;
+        if (file is null) return R(SeatStatus.NotConfigured, "no pcbConfigPath set in this relay", configured: false);
+        var read = PcbSeatFile.Read(file);
+        if (read.Status == PcbSeatStatus.NotFound) return R(SeatStatus.NotConfigured, read.Message, configured: false);
+        if (!read.Ok) return R(SeatStatus.BadFile, read.Message);
+        var run = running.Running(PcbSeatFile.GameRoot(file), read.Seat);
+        if (read.Seat == s) return R(SeatStatus.Ok, $"the cab is already set to seat {s}", s, run: run is not null);
+        if (run is not null) return R(SeatStatus.CabRunning, run, read.Seat, run: true);
+        var w = PcbSeatFile.Write(file, s, now?.Invoke());
+        return w.Status switch
+        {
+            PcbSeatStatus.Ok or PcbSeatStatus.Unchanged => R(SeatStatus.Ok, w.Message, s),
+            PcbSeatStatus.BadFormat => R(SeatStatus.BadFile, w.Message, read.Seat),
+            PcbSeatStatus.BadSeat => R(SeatStatus.BadSeat, w.Message, read.Seat),
+            _ => R(SeatStatus.WriteFailed, w.Message, read.Seat),
+        };
+    }
+}

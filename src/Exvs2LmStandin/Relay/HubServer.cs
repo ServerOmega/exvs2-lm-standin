@@ -32,6 +32,13 @@ public sealed class HubOptions
     /// written user-only, never logged.</summary>
     public string? SeatStateFile { get; init; }
     public int SeatStateIntervalMs { get; init; } = 2000;
+    /// <summary>Token for the card server's seat-control client (relay id <see cref="HubServer.ControlId"/>). Null: web seat
+    /// changes are off. Must differ from every relay token, or any relay could ask for seat changes. Never logged.</summary>
+    public byte[]? ControlToken { get; init; }
+    /// <summary>After a web seat change, the new seat is kept for that relay this long so nobody takes it before the cab boots.</summary>
+    public int SeatChangeHoldMs { get; init; } = 120_000;
+    /// <summary>How long the hub waits for the relay to answer a seat command.</summary>
+    public int SeatCommandTimeoutMs { get; init; } = 8000;
     public Func<DateTimeOffset>? Now { get; init; }
     public Action<string> Info { get; init; } = _ => { };
     public Action<string> Debug { get; init; } = _ => { };
@@ -60,6 +67,9 @@ public sealed class HubServer : IAsyncDisposable
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly ConcurrentDictionary<int, RelaySession> _relays = new();
+    /// <summary>Relay id of the card server's seat-control client. Relays can't use it: its token is the control token.</summary>
+    public const string ControlId = "seat-control";
+    private readonly ConcurrentDictionary<string, (RelaySession Target, TaskCompletionSource<Exvs2LmStandin.Seat.SeatReport> Done)> _seatWaits = new();
     private readonly Dictionary<string, LmRuntime> _lms;
     private int _nextId;
     private Task? _accept;
@@ -91,7 +101,7 @@ public sealed class HubServer : IAsyncDisposable
     private string? _savedState;
 
     /// <summary>One seat in the seat-state file.</summary>
-    public sealed record SavedSeat(string Lm, string Relay, string? RelayFrom, string Ip, ushort Port, DateTime SinceUtc);
+    public sealed record SavedSeat(string Lm, string Relay, string? RelayFrom, string Ip, ushort Port, DateTime SinceUtc, bool Reserved = false);
     public sealed record SavedSeats(int V, DateTime WrittenUtc, List<SavedSeat> Seats);
 
     private SavedSeats Snapshot()
@@ -102,7 +112,7 @@ public sealed class HubServer : IAsyncDisposable
             {
                 Prune(lm);
                 foreach (var c in lm.Cabs) list.Add(new SavedSeat(lm.Def.Id, c.Session.Name, c.Session.RemoteIp?.ToString(), c.Ip.ToString(), c.Port, c.SinceUtc));
-                foreach (var h in lm.Held) list.Add(new SavedSeat(lm.Def.Id, h.Relay, h.RelayFrom?.ToString(), h.Ip.ToString(), h.Port, h.SinceUtc));
+                foreach (var h in lm.Held) list.Add(new SavedSeat(lm.Def.Id, h.Relay, h.RelayFrom?.ToString(), h.Ip.ToString(), h.Port, h.SinceUtc, h.Reserved));
             }
         return new SavedSeats(1, DateTime.UtcNow, list);
     }
@@ -155,7 +165,7 @@ public sealed class HubServer : IAsyncDisposable
             lock (lm.Gate)
             {
                 if (lm.Held.Any(h => h.Relay == x.Relay && h.Ip.Equals(ip) && h.Port == x.Port)) continue;
-                lm.Held.Add(new HeldSeat(TunnelConnection.Safe(x.Relay), from, ip, x.Port, Exvs2LmStandin.Session.SeatGuard.SeatOf(x.Port), x.SinceUtc, NowMs + _o.SeatHoldMs));
+                lm.Held.Add(new HeldSeat(TunnelConnection.Safe(x.Relay), from, ip, x.Port, Exvs2LmStandin.Session.SeatGuard.SeatOf(x.Port), x.SinceUtc, NowMs + _o.SeatHoldMs, x.Reserved));
                 n++;
             }
         }
@@ -184,7 +194,7 @@ public sealed class HubServer : IAsyncDisposable
         using (var auth = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token))
         {
             auth.CancelAfter(_o.AuthTimeoutMs);
-            try { conn = await TunnelConnection.AcceptAsServerAsync(tcp.GetStream(), _o.TokenFor, auth.Token); }
+            try { conn = await TunnelConnection.AcceptAsServerAsync(tcp.GetStream(), id => id == ControlId ? _o.ControlToken : _o.TokenFor(id), auth.Token); }
             catch (Exception ex)
             {
                 _o.Info($"relay from {remote} not accepted: {(ex is OperationCanceledException ? "handshake timed out" : ex.Message)}");
@@ -197,7 +207,7 @@ public sealed class HubServer : IAsyncDisposable
         var name = TunnelConnection.Safe(conn.RelayId);
         await using var outLine = new DelayLine(_o.InjectRttMs / 2, _o.InjectJitterMs / 2);
         await using var inLine = new DelayLine(_o.InjectRttMs - _o.InjectRttMs / 2, _o.InjectJitterMs - _o.InjectJitterMs / 2);
-        var session = new RelaySession(name, conn, outLine, _o.AllowedLmsFor(conn.RelayId), _cts.Token);
+        var session = new RelaySession(name, conn, outLine, conn.RelayId == ControlId ? null : _o.AllowedLmsFor(conn.RelayId), _cts.Token) { IsControl = conn.RelayId == ControlId };
         _relays[id] = session;
         session.Remote = remote;
         session.RemoteIp = (tcp.Client.RemoteEndPoint as IPEndPoint)?.Address is { } rip ? (rip.IsIPv4MappedToIPv6 ? rip.MapToIPv4() : rip) : null;
@@ -219,6 +229,8 @@ public sealed class HubServer : IAsyncDisposable
         {
             _relays.TryRemove(id, out _);
             session.Closed = true;
+            foreach (var w in _seatWaits.Values.Where(w => ReferenceEquals(w.Target, session)))
+                w.Done.TrySetResult(new Exvs2LmStandin.Seat.SeatReport(null, Exvs2LmStandin.Seat.SeatStatus.RelayOffline, "the relay disconnected", false, false, null, false));
             Leave(session, holdSeats: !_cts.IsCancellationRequested);
             if (session.Announced) _o.Info($"relay '{name}' disconnected");
             else if (session.Listed) _o.Info($"relay '{name}' listed LMs from {remote}");
@@ -241,7 +253,11 @@ public sealed class HubServer : IAsyncDisposable
     }
 
     /// <summary>A seat kept for a cab whose relay dropped; only that relay (same name, same cab address) can take it back.</summary>
-    private sealed record HeldSeat(string Relay, IPAddress? RelayFrom, IPAddress Ip, ushort Port, int? Seat, DateTime SinceUtc, long UntilMs);
+    /// <para>Reserved: kept after a web seat change for whichever cab of that relay boots on the seat (Ip = 0.0.0.0).</para>
+    private sealed record HeldSeat(string Relay, IPAddress? RelayFrom, IPAddress Ip, ushort Port, int? Seat, DateTime SinceUtc, long UntilMs, bool Reserved = false)
+    {
+        public bool Matches(IPAddress addr, ushort port) => Port == port && (Ip.Equals(addr) || Ip.Equals(IPAddress.Any));
+    }
 
     /// <summary>Same relay = same name and the same address the relay connects from. A name alone is
     /// chosen by the relay (shared tokens), so two homes could pick the same one.</summary>
@@ -276,6 +292,10 @@ public sealed class HubServer : IAsyncDisposable
         /// <summary>"connected" was logged (on JOIN or relay info); list-only sessions log one line at the end.</summary>
         public bool Announced { get; set; }
         public bool Listed { get; set; }
+        /// <summary>The card server's seat-control client: may only list and send seat control.</summary>
+        public bool IsControl { get; init; }
+        /// <summary>Joined with caps "seat1": answers seat commands.</summary>
+        public bool SeatCapable { get; set; }
         public ConcurrentDictionary<ushort, HubCab> Cabs { get; } = new();
         public volatile bool Closed;
 
@@ -286,6 +306,12 @@ public sealed class HubServer : IAsyncDisposable
 
     private void Process(RelaySession s, TunnelMessage m)
     {
+        if (s.IsControl && m.Type is not (TunnelType.Ping or TunnelType.Pong or TunnelType.List or TunnelType.SeatControl))
+        {
+            _o.Debug($"seat-control client sent {m.Type}; ignored");
+            if (m.Type == TunnelType.Join) s.Send(TunnelMessage.Data(TunnelType.JoinResult, LmJson.Encode(new JoinResult(false, null, null, "the seat-control client can't join an LM", null, false))));
+            return;
+        }
         if (!s.Announced && m.Type is TunnelType.Join or TunnelType.RelayInfo or TunnelType.CabUp)
         {
             s.Announced = true;
@@ -328,6 +354,30 @@ public sealed class HubServer : IAsyncDisposable
                 foreach (var o in outs) Deliver(s, cab, o);
                 break;
             }
+            case TunnelType.SeatControl:
+            {
+                var req = LmJson.Decode<SeatControlRequest>(m.Payload);
+                if (!s.IsControl)
+                {
+                    _o.Info($"relay '{s.Name}' asked for a seat change; refused (only the seat-control client may)");
+                    s.Send(TunnelMessage.Data(TunnelType.SeatControlResult, LmJson.Encode(new SeatControlResult(false, Exvs2LmStandin.Seat.SeatStatus.NotAllowed, "only the card server's seat-control client may change seats"))));
+                    break;
+                }
+                _ = Task.Run(async () =>
+                {
+                    SeatControlResult r;
+                    try { r = await SeatControlAsync(req); }
+                    catch (Exception ex) { r = new SeatControlResult(false, "Error", ex.GetType().Name); }
+                    s.Send(TunnelMessage.Data(TunnelType.SeatControlResult, LmJson.Encode(r)));
+                });
+                break;
+            }
+            case TunnelType.SeatReport:
+            {
+                var rep = LmJson.Decode<Exvs2LmStandin.Seat.SeatReport>(m.Payload);
+                if (rep?.Id is { } rid && _seatWaits.TryGetValue(rid, out var w) && ReferenceEquals(w.Target, s)) w.Done.TrySetResult(rep);
+                break;
+            }
             case TunnelType.Resync:
             {
                 // A cab this hub has not seen boot (hub restarted, or the cab booted while the hub was away):
@@ -355,7 +405,7 @@ public sealed class HubServer : IAsyncDisposable
             {
                 Prune(lm);
                 var seats = lm.Cabs.Select(c => new SeatInfo(c.Seat, c.Session.Name, c.SinceUtc))
-                    .Concat(lm.Held.Select(h => new SeatInfo(h.Seat, h.Relay + " (reconnecting)", h.SinceUtc)))
+                    .Concat(lm.Held.Select(h => new SeatInfo(h.Seat, h.Relay + (h.Reserved ? " (reserved)" : " (reconnecting)"), h.SinceUtc)))
                     .OrderBy(x => x.Seat ?? 99).ThenBy(x => x.Relay).ToList();
                 list.Add(new LmListing(lm.Def.Id, lm.Def.Name, lm.Def.Description, lm.Used, Math.Max(0, lm.Def.MaxCabs - lm.Used),
                     lm.Def.MaxCabs, lm.Relays.Count, lm.Def.Sharing == LmSharing.SharedExperimental, lm.Def.Id == _o.Catalog.DefaultId, seats));
@@ -367,6 +417,7 @@ public sealed class HubServer : IAsyncDisposable
     private void Join(RelaySession s, JoinRequest req)
     {
         s.JoinAttempted = true;
+        if (req.Caps is { } caps && caps.Split(',').Contains("seat1")) s.SeatCapable = true;
         var wanted = string.IsNullOrEmpty(req.Lm) ? _o.Catalog.DefaultId : req.Lm;
         string? error = null;
         _lms.TryGetValue(wanted, out var lm);
@@ -404,7 +455,7 @@ public sealed class HubServer : IAsyncDisposable
         s.Lm = lm;
         var shared = lm.Def.Sharing == LmSharing.SharedExperimental;
         _o.Info($"relay '{s.Name}' joined LM '{lm.Def.Id}' ({lm.Def.Name}){(shared ? " [shared, experimental]" : "")}");
-        s.Send(TunnelMessage.Data(TunnelType.JoinResult, LmJson.Encode(new JoinResult(true, lm.Def.Id, lm.Def.Name, null, lm.Def.Group, shared))));
+        s.Send(TunnelMessage.Data(TunnelType.JoinResult, LmJson.Encode(new JoinResult(true, lm.Def.Id, lm.Def.Name, null, lm.Def.Group, shared, SeatControl: true))));
     }
 
     /// <summary>Drops the relay's cabs from its LM (seats freed) and the relay from the LM.</summary>
@@ -458,7 +509,7 @@ public sealed class HubServer : IAsyncDisposable
             // of the cab's link): it gives way, so it doesn't count twice or block its own seat.
             var replaced = s.Cabs.Values.Where(c => c.Key == m.Key || (c.Ip.Equals(addr) && c.Port == m.Port)).ToList();
             if (s.Cabs.Count - replaced.Count >= _o.MaxCabsPerRelay) { Refuse("too many cabs on this relay"); return; }
-            var mine = lm.Held.FirstOrDefault(h => SameRelay(h, s) && h.Ip.Equals(addr) && h.Port == m.Port);
+            var mine = lm.Held.FirstOrDefault(h => SameRelay(h, s) && h.Matches(addr, m.Port));
             var since = mine?.SinceUtc ?? replaced.FirstOrDefault(c => c.Ip.Equals(addr) && c.Port == m.Port)?.SinceUtc;
             cab = new HubCab(m.Key, addr, m.Port, new LmApplication(s.LanIp, 48000, lm.Def.Serial ?? _o.Serial, _o.Now), s, since);
 
@@ -510,6 +561,83 @@ public sealed class HubServer : IAsyncDisposable
             evicted.Session.Send(TunnelMessage.Data(TunnelType.CabRefused, Encoding.UTF8.GetBytes($"seat {cab.Seat} was taken over by a cab on '{s.Name}' (seatConflict = replace)"), evicted.Key));
         }
         _o.Info($"relay '{s.Name}': cab {m.Key} up ({m.Address}) on LM '{lm.Def.Id}'{(cab.Seat is int st ? $" seat {st}" : "")}");
+    }
+
+    /// <summary>
+    /// A web seat change (op "set") or status (op "status") for one relay, from the card server's seat-control client.
+    /// The card server has already checked the card and that this relay is the card's paired relay. Here: the relay
+    /// is online, answers seat commands, is on the LM the web showed, and the seat is free on that LM. Then the relay
+    /// itself decides (setting on, file configured, cab closed) and changes its local file. On success the seat is
+    /// held for that relay for <see cref="HubOptions.SeatChangeHoldMs"/> so nobody takes it before the cab boots.
+    /// </summary>
+    private async Task<SeatControlResult> SeatControlAsync(SeatControlRequest? req)
+    {
+        if (req is null || req.Op is not ("set" or "status") || string.IsNullOrWhiteSpace(req.Relay) || req.Relay.Length > 32)
+            return new(false, Exvs2LmStandin.Seat.SeatStatus.Invalid, "bad seat control request");
+        var name = TunnelConnection.Safe(req.Relay, 32);
+        var target = _relays.Values.FirstOrDefault(o => !o.Closed && !o.IsControl && o.Lm is not null && string.Equals(o.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (target is null) return new(false, Exvs2LmStandin.Seat.SeatStatus.RelayOffline, "your relay is not connected to this hub (or has not joined an LM)");
+        var lm = target.Lm!;
+        if (!target.SeatCapable) return new(false, Exvs2LmStandin.Seat.SeatStatus.Unsupported, "your relay is too old for web seat changes; update it", lm.Def.Id);
+
+        int? seat = null;
+        if (req.Op == "set")
+        {
+            if (req.Seat is not int sn || sn is < 1 or > LmDefinition.MaxSeats) return new(false, Exvs2LmStandin.Seat.SeatStatus.Invalid, "seat must be 1-16", lm.Def.Id);
+            seat = sn;
+            if (!string.Equals(req.Lm, lm.Def.Id, StringComparison.Ordinal))
+                return new(false, Exvs2LmStandin.Seat.SeatStatus.WrongLm, $"your relay is on LM '{lm.Def.Id}', not '{TunnelConnection.Safe(req.Lm ?? "", 32)}'", lm.Def.Id);
+            lock (lm.Gate) { if (SeatBlocked(lm, target, sn) is { } blocked) return blocked with { RelayLm = lm.Def.Id }; }
+        }
+
+        var id = Guid.NewGuid().ToString("n");
+        var done = new TaskCompletionSource<Exvs2LmStandin.Seat.SeatReport>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _seatWaits[id] = (target, done);
+        Exvs2LmStandin.Seat.SeatReport rep;
+        try
+        {
+            target.Send(TunnelMessage.Data(TunnelType.SeatCommand, LmJson.Encode(new Exvs2LmStandin.Seat.SeatCommand(id, req.Op, seat))));
+            var first = await Task.WhenAny(done.Task, Task.Delay(_o.SeatCommandTimeoutMs, _cts.Token));
+            if (first != done.Task) return new(false, Exvs2LmStandin.Seat.SeatStatus.Timeout, "your relay did not answer", lm.Def.Id);
+            rep = await done.Task;
+        }
+        finally { _seatWaits.TryRemove(id, out _); }
+
+        SeatControlResult From(bool ok, string status, string? msg, int? hold = null) =>
+            new(ok, status, msg, lm.Def.Id, rep.Allow, rep.Configured, rep.CabSeat, rep.CabRunning, hold);
+
+        if (req.Op == "status") return From(true, Exvs2LmStandin.Seat.SeatStatus.Status, rep.Message);
+        if (rep.Status != Exvs2LmStandin.Seat.SeatStatus.Ok)
+        {
+            _o.Info($"relay '{target.Name}': web seat change to {seat} not made: {rep.Status}");
+            return From(false, rep.Status, rep.Message);
+        }
+        lock (lm.Gate)
+        {
+            if (target.Lm != lm) return From(false, Exvs2LmStandin.Seat.SeatStatus.WrongLm, "your relay moved to another LM meanwhile; the cab's terminal number was set, pick the seat again there");
+            if (SeatBlocked(lm, target, seat!.Value) is { } late)
+                return From(false, late.Status, $"the cab's terminal number was set to {seat}, but the seat was taken meanwhile; pick another");
+            lm.Held.RemoveAll(h => h.Reserved && SameRelay(h, target));
+            if (_o.SeatChangeHoldMs > 0)
+                lm.Held.Add(new HeldSeat(target.Name, target.RemoteIp, IPAddress.Any, (ushort)(48000 + seat.Value), seat, DateTime.UtcNow, NowMs + _o.SeatChangeHoldMs, Reserved: true));
+        }
+        _o.Info($"relay '{target.Name}': web seat change on LM '{lm.Def.Id}': cab set to seat {seat}; seat held for {_o.SeatChangeHoldMs / 1000} s");
+        return From(true, Exvs2LmStandin.Seat.SeatStatus.Ok, rep.Message, _o.SeatChangeHoldMs / 1000);
+    }
+
+    /// <summary>Why <paramref name="seat"/> can't be given to <paramref name="target"/>'s cab, or null (under lm.Gate).
+    /// Stricter than CabUp on isolated LMs, like the web and the launcher: a seat number used by any home is not offered.</summary>
+    private SeatControlResult? SeatBlocked(LmRuntime lm, RelaySession target, int seat)
+    {
+        Prune(lm);
+        if (lm.Cabs.FirstOrDefault(c => c.Seat == seat) is { } c)
+            return new(false, Exvs2LmStandin.Seat.SeatStatus.SeatTaken, SameRelay(c.Session, target) ? $"one of your cabs is already on seat {seat}" : $"seat {seat} is taken");
+        if (lm.Held.FirstOrDefault(h => h.Seat == seat && !SameRelay(h, target)) is not null)
+            return new(false, Exvs2LmStandin.Seat.SeatStatus.SeatHeld, $"seat {seat} is held for a cab that may come back");
+        var mineReserved = lm.Held.Count(h => h.Reserved && SameRelay(h, target));
+        var ownOnSeat = lm.Held.Any(h => h.Seat == seat && SameRelay(h, target)) ? 1 : 0;
+        if (lm.Used - Math.Max(mineReserved, ownOnSeat) >= lm.Def.MaxCabs) return new(false, Exvs2LmStandin.Seat.SeatStatus.LmFull, $"LM '{lm.Def.Id}' is full ({lm.Def.MaxCabs} cabs)");
+        return null;
     }
 
     private void Deliver(RelaySession s, HubCab from, LmOutbound o)

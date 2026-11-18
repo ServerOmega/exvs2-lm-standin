@@ -161,7 +161,9 @@ public sealed record SeatInfo(
 
 public sealed record JoinRequest(
     [property: JsonPropertyName("lm")] string? Lm,
-    [property: JsonPropertyName("code")] string? Code);
+    [property: JsonPropertyName("code")] string? Code,
+    /// <summary>"seat1": this relay answers seat commands (web seat change). Older hubs ignore it.</summary>
+    [property: JsonPropertyName("caps")] string? Caps = null);
 
 public sealed record JoinResult(
     [property: JsonPropertyName("ok")] bool Ok,
@@ -169,7 +171,28 @@ public sealed record JoinResult(
     [property: JsonPropertyName("name")] string? Name,
     [property: JsonPropertyName("error")] string? Error,
     [property: JsonPropertyName("group")] uint? Group,
-    [property: JsonPropertyName("shared")] bool Shared);
+    [property: JsonPropertyName("shared")] bool Shared,
+    /// <summary>The hub takes seat reports (web seat change). Older relays ignore it; older hubs never send it.</summary>
+    [property: JsonPropertyName("seatControl")] bool SeatControl = false);
+
+/// <summary>Card server (control token) to hub: a seat change for one relay, or its seat status. No card data.</summary>
+public sealed record SeatControlRequest(
+    [property: JsonPropertyName("op")] string Op,
+    [property: JsonPropertyName("relay")] string Relay,
+    [property: JsonPropertyName("lm")] string? Lm,
+    [property: JsonPropertyName("seat")] int? Seat);
+
+/// <summary>Hub to card server. Status: see SeatStatus. No IPs, paths or tokens.</summary>
+public sealed record SeatControlResult(
+    [property: JsonPropertyName("ok")] bool Ok,
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("message")] string? Message,
+    [property: JsonPropertyName("relayLm")] string? RelayLm = null,
+    [property: JsonPropertyName("allow")] bool? Allow = null,
+    [property: JsonPropertyName("configured")] bool? Configured = null,
+    [property: JsonPropertyName("cabSeat")] int? CabSeat = null,
+    [property: JsonPropertyName("cabRunning")] bool? CabRunning = null,
+    [property: JsonPropertyName("holdSeconds")] int? HoldSeconds = null);
 
 public static class LmJson
 {

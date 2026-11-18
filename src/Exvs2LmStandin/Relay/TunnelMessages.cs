@@ -17,6 +17,10 @@ public enum TunnelType : byte
     JoinResult = 10, // hub -> relay: JSON JoinResult
     CabRefused = 11, // hub -> relay: this cab gets no seat on the LM (UTF-8 reason); answer it locally
     Resync = 12,     // relay -> hub: a cab's last boot/state/card message again (App layout) after a reconnect; hub updates state, sends nothing
+    SeatControl = 13,       // control client -> hub: JSON SeatControlRequest (control token only)
+    SeatControlResult = 14, // hub -> control client: JSON SeatControlResult
+    SeatCommand = 15,       // hub -> relay: JSON SeatCommand (only to relays that joined with caps "seat1")
+    SeatReport = 16,        // relay -> hub: JSON SeatReport (only after a JoinResult with seatControl)
 }
 
 /// <summary>One message inside the encrypted tunnel. Encoding: type u8, key u16, then per type.</summary>
@@ -33,7 +37,8 @@ public sealed record TunnelMessage(TunnelType Type, ushort Key = 0, IPAddress? A
     public static TunnelMessage Data(TunnelType type, byte[] body, ushort key = 0) => new(type, key, Payload: body);
 
     /// <summary>Types that carry a length-prefixed body (App layout).</summary>
-    public static bool HasBody(TunnelType t) => t is TunnelType.App or TunnelType.List or TunnelType.ListReply or TunnelType.Join or TunnelType.JoinResult or TunnelType.CabRefused or TunnelType.Resync;
+    public static bool HasBody(TunnelType t) => t is TunnelType.App or TunnelType.List or TunnelType.ListReply or TunnelType.Join or TunnelType.JoinResult or TunnelType.CabRefused or TunnelType.Resync
+        or TunnelType.SeatControl or TunnelType.SeatControlResult or TunnelType.SeatCommand or TunnelType.SeatReport;
 
     public byte[] Encode()
     {
