@@ -46,7 +46,9 @@ static class RelayCli
                                      backup first (testmode_pcb.json.bak-seat-*)
               --no-seat-change       force it off (overrides the config file)
               --pcb-config PATH      the cab's 29\testmode_pcb.json, or its game folder
-              --relay-config FILE    JSON {"allowSeatChange":true,"pcbConfigPath":"..."}; flags win
+              --relay-config FILE    JSON {"allowSeatChange":true,"pcbConfigPath":"...","pairCodeFile":"..."}; flags win
+              --seat-pair-code-file FILE  this relay's pair code (made on first start; default seat-pair.code
+                                     next to the token file). Enter it on the web page when pairing your card
 
           Exvs2LmStandin.Host relay list-lms --hub HOST[:PORT] --token-file FILE [--relay-id NAME] [--json]
               The LM browser: public LMs with cabs, free seats and taken seat numbers.
@@ -56,7 +58,7 @@ static class RelayCli
               or {"v":1,"ok":false,"error":"auth|timeout|unreachable","message":..}. Never contains codes or IPs.
 
           Exvs2LmStandin.Host relay seat-control --hub HOST[:PORT] --control-token-file FILE --target RELAY
-                                 (--status | --lm ID --set SEAT) [--json]
+                                 (--status | --lm ID --set SEAT) [--pair-code-file FILE] [--json]
               For the card server: ask RELAY (by its --relay-id) for its cab's seat, or set it. --json prints one
               line {"v":1,"ok":..,"status":..,"message":..,"cabSeat":..,..}. Never contains tokens, paths or IPs.
 
@@ -181,11 +183,12 @@ static class RelayCli
         int? seat = null;
         if (setText is not null) { if (!int.TryParse(setText, out var n) || n is < 1 or > 16) throw new ArgumentException("--set must be 1-16"); seat = n; }
         var lm = Opt(a, "--lm");
+        var code = Opt(a, "--pair-code-file") is { } pcf ? File.ReadAllText(pcf).Trim() : null;
         if (!status && lm is null) throw new ArgumentException("--set needs --lm ID (the LM the web showed)");
         var json = a.Contains("--json");
         using var cts = new CancellationTokenSource(15_000);
         SeatControlResult r;
-        try { r = await RelayNode.SeatControlAsync(host, port, token, new SeatControlRequest(status ? "status" : "set", target, lm, seat), cts.Token); }
+        try { r = await RelayNode.SeatControlAsync(host, port, token, new SeatControlRequest(status ? "status" : "set", target, lm, seat, code), cts.Token); }
         catch (Exception ex) when (ex is TunnelAuthException or System.Net.Sockets.SocketException or OperationCanceledException or IOException)
         {
             var why = ex is OperationCanceledException ? "timed out" : ex.Message;
@@ -215,8 +218,13 @@ static class RelayCli
             json = File.ReadAllText(cf);
         }
         bool? allow = a.Contains("--no-seat-change") ? false : a.Contains("--allow-seat-change") ? true : null;
-        try { return Exvs2LmStandin.Seat.SeatChangeOptions.From(json, allow, Opt(a, "--pcb-config")); }
+        Exvs2LmStandin.Seat.SeatChangeOptions o;
+        try { o = Exvs2LmStandin.Seat.SeatChangeOptions.From(json, allow, Opt(a, "--pcb-config")); }
         catch (System.Text.Json.JsonException) { throw new ArgumentException("--relay-config is not valid JSON"); }
+        if (!o.AllowSeatChange) return o;
+        var tokenDir = Opt(a, "--token-file") is { } tf ? Path.GetDirectoryName(Path.GetFullPath(tf)) : null;
+        var codeFile = Opt(a, "--seat-pair-code-file") ?? o.PairCodeFile ?? Path.Combine(tokenDir ?? Environment.CurrentDirectory, "seat-pair.code");
+        return o.WithPairCode(Exvs2LmStandin.Seat.SeatPairCode.LoadOrCreate(codeFile));
     }
 
     static (StandinLog Log, Action<string> Info, Action<string> Warn, Action<string> Debug) Logging(string[] a, string family)
@@ -351,9 +359,10 @@ static class RelayCli
     static string SeatStatusLine(Exvs2LmStandin.Seat.SeatChanger c)
     {
         if (!c.Options.AllowSeatChange) return "web seat change: off (--allow-seat-change to let the web UI set this cab's terminal number)";
-        if (c.PcbFile is null) return "web seat change: ON but no --pcb-config: requests will be refused (not configured)";
+        var pair = c.Options.PairCode is { } pc ? $". Pair code for the web page: {Exvs2LmStandin.Seat.SeatPairCode.Show(pc)}" : "";
+        if (c.PcbFile is null) return "web seat change: ON but no --pcb-config: requests will be refused (not configured)" + pair;
         var st = c.Status();
-        return st.Configured ? $"web seat change: ON for {c.PcbFile} (cab is set to seat {st.CabSeat})" : $"web seat change: ON but {c.PcbFile}: {st.Message}";
+        return (st.Configured ? $"web seat change: ON for {c.PcbFile} (cab is set to seat {st.CabSeat})" : $"web seat change: ON but {c.PcbFile}: {st.Message}") + pair;
     }
 
     static (string Host, int Port) SplitHostPort(string s)
