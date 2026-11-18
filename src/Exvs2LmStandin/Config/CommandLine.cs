@@ -18,7 +18,7 @@ public static class CommandLine
     {
         ["listen"] = new[] { "--listen" }, ["seats"] = new[] { "--seats" }, ["discoveryPort"] = new[] { "--port", "--discovery-port" },
         ["sessionPort"] = new[] { "--session-port" }, ["announceIntervalMs"] = new[] { "--announce-ms" }, ["group"] = new[] { "--group" },
-        ["sessionMode"] = new[] { "--session-mode" }, ["lmSerialFile"] = new[] { "--lm-serial-file" }, ["allowCabs"] = new[] { "--allow-cab" },
+        ["sessionMode"] = new[] { "--session-mode" }, ["lmSerialFile"] = new[] { "--lm-serial-file" }, ["allowCabs"] = new[] { "--allow-cab" }, ["seatConflict"] = new[] { "--seat-conflict" },
         ["logDir"] = new[] { "--log-dir", "--log" }, ["logLevel"] = new[] { "--log-level" }, ["rawPackets"] = new[] { "--raw", "--no-raw" },
         ["logMaxSizeMb"] = new[] { "--log-max-mb" }, ["logMaxFiles"] = new[] { "--log-max-files" }, ["headless"] = new[] { "--headless", "--interactive" },
         ["consoleColors"] = new[] { "--no-color", "--no-colors" }, ["verbose"] = new[] { "--verbose", "--details" },
@@ -61,6 +61,7 @@ public static class CommandLine
                 case "--allow-cab":
                     if (Next() is { } ac) c.AllowCabs = ac.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
                     break;
+                case "--seat-conflict": if (Next() is { } sc) c.SeatConflict = sc.ToLowerInvariant(); break;
                 case "--log": if (Next() is { } lf) c.LogFile = lf; break;
                 case "--log-dir": if (Next() is { } ld) c.LogDir = ld; break;
                 case "--log-level": if (Next() is { } lv) c.LogLevel = lv.ToLowerInvariant(); break;
@@ -100,6 +101,7 @@ public static class CommandLine
           --session-mode respond|off
           --lm-serial-file PATH    file holding the LM serial (never logged)
           --allow-cab IP[,IP...]   only serve these cabs
+          --seat-conflict keep|replace  second cab on a taken seat: ignore it (default) or let it take over
           --log FILE               exact log file (rotates to FILE.1.log, ...)
           --log-dir DIR            log folder (default: exe folder)
           --log-level error|warn|info|debug

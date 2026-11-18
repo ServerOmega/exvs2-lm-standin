@@ -1,6 +1,7 @@
 # LM relay (EXPERIMENTAL)
 
-**Status: prototype.** Tested on a Linux test box only, with a simulated cab that replays the
+**Status: prototype (0.3.1-test: named LMs, LM browser, seat map).** Tested on a Linux test box
+and against a hub on a VPS (over an SSH tunnel), with a simulated cab that replays the
 cab side of our real-LM fresh-boot capture, and with injected latency. Not yet tested with a
 real cab. Nothing here is needed to use the normal stand-in.
 
@@ -164,6 +165,20 @@ Messages inside (`TunnelMessage`): `RelayInfo(lanIp, seats)`, `CabUp(key, cabIp,
 (either side drops the connection after 15 s of silence). `key` is a per-session cab number
 chosen by the relay; a cab reboot gets a new key.
 
+Named LMs (0.3.1) add five message types with a JSON body (same layout as `App`):
+
+| Type | Direction | Body |
+|---|---|---|
+| `List` (7) | relay → hub | empty = all public LMs; or `{"lm":"id","code":"…"}` = just that LM (private with its code) |
+| `ListReply` (8) | hub → relay | `[{"id","name","description","cabs","seatsFree","maxCabs","relays","shared","isDefault","seats":[{"seat","relay","sinceUtc"}]}]` |
+| `Join` (9) | relay → hub | `{"lm":"id" or null for the default,"code":"…" or null}` |
+| `JoinResult` (10) | hub → relay | `{"ok","lm","name","error","group","shared"}` |
+| `CabRefused` (11) | hub → relay | UTF-8 reason; this cab gets no seat (LM full, seat collision); the relay answers it locally |
+
+A 0.3.1 relay sends `Join` right after the handshake and waits for `JoinResult` before
+`RelayInfo`. A 0.3.0 relay never sends `Join`; the hub puts it on the default LM when its
+`RelayInfo` arrives, so old relays keep working.
+
 ## 7. Threats and mitigations
 
 | Threat | Mitigation |
@@ -175,7 +190,10 @@ chosen by the relay; a cab reboot gets a new key.
 | Fake hub (DNS hijack) | The hub must prove the token too, or the relay refuses it |
 | Token in logs or reports | Never printed or logged (tested); `relay-token` writes a 600-mode file and prints only the path; `EXVS2_RELAY_TOKEN` also accepted |
 | Hub on the open internet | Plain TCP port: put it behind a firewall rule for known relay IPs if possible. No rate limit on failed handshakes yet. |
-| Malicious relay | Can only affect its own "store": messages are bounded (256 KB) and keyed per relay |
+| Malicious relay | Can only affect its own "store": messages are bounded (256 KB) and keyed per relay. On a *shared* LM it can send card/state updates to the other homes' cabs (that is what sharing means), so only share an LM between people you trust |
+| Guessing private LM names or codes | Unknown LM, not-allowed private LM and wrong code all get the same answer; codes are compared in constant time (SHA-256), never logged or listed; the relay reads its code from a file and never prints it |
+| A token used for the wrong LM | `--relays-file` lines can list the LMs each token may list and join |
+| IPs of other homes | The LM list and seat map show the relay's name (`--relay-id`, default the PC name), never an IP. On a *shared* LM the cabs themselves still receive each other's LAN IPs inside the game's own messages (see §10.3) |
 
 Not protected: someone with the token can act as that relay. Use one token per relay
 (`--relays-file`) so a leaked token can be revoked alone.
@@ -185,7 +203,9 @@ Not protected: someone with the token can act as that relay. Use one token per r
 - A message already sent to the hub is lost if the tunnel drops before the reply (the relay
   acked it to the cab). The cab would then wait for its own timeout. Messages that arrive while
   the hub is down are answered locally (fallback) or queued (`--no-fallback`, up to 512).
-- In-store relays only reach cabs behind the same relay, and not at all in fallback mode.
+- In-store relays only reach cabs behind the same relay (isolated LMs, the default), and not at
+  all in fallback mode. Shared LMs are experimental (§10.3).
+- After a hub restart the hub starts each cab fresh (it doesn't know a card is already in).
 - Replays (ULG 24/25/26) and LM settings are not handled, the same as the stand-in.
 - One TCP stream: a lost packet delays later replies by one retransmit (head-of-line blocking).
   Replies are small and rare, so this is acceptable for the prototype.
@@ -217,3 +237,154 @@ lines (round trip to the hub every 2 s). `tools/relay-analysis/simcab.py` is the
    test menu and "Exit & Save". Pass = no 21-01, card accepted, match and results normal.
 3. **Real cab, hub on the VPS:** same, with the hub on the VPS (allow 48100/tcp) and no injection.
 4. **Hub outage:** stop the hub mid-session, then start it again; the cab should stay up.
+
+## 10. Named LMs, the LM browser and seats (0.3.1)
+
+### 10.1 What it does
+
+One hub can host several **named LMs** ("main", "casual", "tournament", …). Each relay picks one
+when it connects; without `--lm` it gets the hub's default. A 0.3.0 hub/relay pair behaves exactly
+as before: one public LM called `main`.
+
+```mermaid
+flowchart LR
+  subgraph HomeA["Home A (LAN)"]
+    CabA1["Cab seat 1"] & CabA2["Cab seat 2"] <-->|"discovery, 60 Hz link,<br/>clock sync"| RelayA["Relay A<br/>--lm casual"]
+  end
+  subgraph HomeB["Home B (LAN)"]
+    CabB1["Cab seat 3"] <--> RelayB["Relay B<br/>--lm casual"]
+  end
+  subgraph HomeC["Home C (LAN)"]
+    CabC1["Cab seat 1"] <--> RelayC["Relay C<br/>--lm friends + code"]
+  end
+  subgraph Hub["Hub (VPS)"]
+    Main["LM 'main' (default)"]
+    Casual["LM 'casual'<br/>seats 1,2 (A) 3 (B)"]
+    Friends["LM 'friends' (private)"]
+  end
+  RelayA <==>|"JOIN casual<br/>encrypted tunnel"| Casual
+  RelayB <==>|"JOIN casual"| Casual
+  RelayC <==>|"JOIN friends + code"| Friends
+  Casual -.->|"shared LMs only (experimental):<br/>card/state/new-terminal updates<br/>fan out to every home"| RelayA & RelayB
+  RelayA -.->|"LM missing / full / hub down:<br/>answer locally"| RelayA
+```
+
+### 10.2 Hub configuration (`--lms-file`)
+
+```jsonc
+{
+  "default": "main",                 // what relays without --lm get (default: the first LM)
+  "lms": [
+    { "id": "main", "name": "Main" },
+    { "id": "casual", "name": "Casuals", "description": "anyone welcome", "maxCabs": 8, "group": 3 },
+    { "id": "friends", "name": "Friends", "visibility": "private", "joinCodeFile": "friends.code" },
+    { "id": "lan-party", "name": "LAN party", "sharing": "shared-experimental", "seatConflict": "keep" }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | 1-32 of `a-z 0-9 - _`; what `--lm` uses |
+| `name`, `description` | shown in the LM browser |
+| `visibility` | `public` (listed) or `private` (not listed; joining needs the code) |
+| `joinCode` / `joinCodeFile` | code for a private LM (a file next to the list is better; never logged) |
+| `maxCabs` | 1-16 (the discovery ports 49000-49015 make 16 the hard limit per LM) |
+| `group` | discovery group the relay uses until a cab announces its own |
+| `serialFile` | LM serial sent to this LM's cabs (never logged) |
+| `sharing` | `isolated` (default) or `shared-experimental` (§10.3) |
+| `seatConflict` | shared LMs: `keep` (default) or `replace` (§10.4) |
+
+`--relays-file` lines are `relayId token [lm1,lm2]`. The optional list (or `*` = any) limits
+which LMs that token may see in the list and join; a relay limited to `casual` that asks for the
+default `main` is refused.
+
+Relay side:
+
+```bash
+./Exvs2LmStandin.Host relay list-lms --hub hub.example.org:48100 --token-file relay.token
+LM             NAME                   CABS   FREE  SEATS TAKEN            DESCRIPTION
+main           Main *                 0/16   16    -
+casual         Casuals [shared]       3/8    5     1,2,3                  anyone welcome
+* = the hub's default LM. Join one with: relay --lm ID ...   Seat map: relay seats --lm ID ...
+
+./Exvs2LmStandin.Host relay seats --hub hub.example.org:48100 --token-file relay.token --lm casual
+LM 'casual' (Casuals) [shared: one store across homes]: 3/8 cabs, 5 free
+  seat  1  TAKEN  home-a since 21:04
+  seat  2  TAKEN  home-a since 21:06
+  seat  3  TAKEN  home-b since 21:10
+  seat  4  free
+  ...
+./Exvs2LmStandin.Host relay --hub hub.example.org:48100 --token-file relay.token --lm friends --lm-code-file friends.code
+```
+
+**Fallback.** If the chosen LM doesn't exist, the token may not use it, the code is wrong or
+the LM is full, the hub answers `JoinResult` with the reason; the relay logs it once
+(`hub refused LM 'x': …; answering cabs locally`), answers its cabs from the built-in LM so they
+still boot, and asks again every 30 s. If a single cab gets no seat later (LM became full, seat
+collision), the hub sends `CabRefused`; the relay replays that cab's not-yet-answered messages
+through the built-in LM and keeps answering it locally. The cab stays up either way.
+
+### 10.3 Isolated vs shared LMs (shared is experimental)
+
+**Isolated (default).** Relays on the same named LM share its name, its seat limit and the LM
+browser entry, but each relay is its own store: in-store updates (ULG id 3 new terminal, id 4
+state, id 5 entry card) only go to cabs behind the same relay. For each cab this is exactly what
+a stand-in on its own LAN does today, so it is the safe default. The same seat number in two
+homes is fine.
+
+**Shared (`"sharing": "shared-experimental"`).** All cabs on the LM are one store. The hub fans
+in-store updates out to every cab on the LM, on every relay. What each cab sees:
+
+| Field | Value the cab sees | Why it stays consistent |
+|---|---|---|
+| Discovery reply, accept, ULG 22 LM address | its **own** relay's LAN IP | each relay answers for itself; the hub builds replies with that relay's IP |
+| LM id (ctl 0 request +24, clock target, id 4 +36) | `0x00026440 \| lastOctet(own relay IP) << 24` | the hub rewrites every 4-byte-aligned copy of the sender relay's LM id in a fanned-out update to the receiver relay's LM id |
+| Its own seat | the seat it chose (session port 48000 + seat) | the hub refuses a second cab with the same seat on another relay (§10.4) |
+| Other cabs (id 3 new terminal, id 4, id 5) | their real cab id, seat, **their own LAN IP and port** | not rewritten |
+
+Why it is experimental and off by default:
+
+1. **Unreachable peers.** id 3 tells a cab another terminal's LAN IP and port. On a real LAN the
+   cabs can reach each other; across homes they can't (different private networks, maybe even
+   the same `192.168.1.x` addresses). We don't know yet whether a cab tries to talk to the other
+   terminals directly (in-store matching, terminal list checks) and what it does when that fails:
+   anything from "nothing" to an error screen.
+2. **Same LM id in two homes.** If two relays have the same last IP octet, their cabs see the
+   same LM id; harmless in our tests, untested with real cabs.
+3. **Trust.** A relay on a shared LM can push card/state updates to the other homes' cabs.
+4. Not tested with real cabs at all.
+
+So: use `isolated` for public LMs; try `shared-experimental` only between trusted homes, after
+the real-cab test of the isolated mode passes.
+
+### 10.4 Seats: who is on which seat, and collisions
+
+A cab's **seat** is the terminal number set in its test menu. Seat N (1-16) = terminal index N-1,
+and the cab uses session port 48000 + N, so the LM can tell the seat from the port. Two cabs on
+one LAN with the same seat number knock each other's LM session over ("kick each other off the
+seat"). Now:
+
+- **Seat map.** The stand-in's CABS panel shows a `SEATS` line (`[4]` taken, `·` free) and the
+  CABS screen lists each cab's seat. The hub's LM list carries every taken seat with the relay's
+  name (`--relay-id`, never an IP) and since when; `relay seats` prints it as a map and
+  `relay list-lms` shows the taken seat numbers.
+- **Collision on one LAN (stand-in and relay).** A second cab (different IP) claiming a seat that
+  a live cab holds is **ignored by default**: no discovery reply, no link, so the cab already
+  playing is never disturbed. The console/log says
+  `Seat 4 is already used by CAB 1 (192.168.x.a); ignoring the second cab at 192.168.x.b. Give one
+  of them another seat number in its test menu.` (once a minute per cab). A holder that has sent
+  nothing for 5 s has left, and the seat is free again. The same cab (same IP) rebooting keeps
+  its seat.
+- **Collision across relays on a shared LM.** The hub refuses the newcomer with `CabRefused`
+  (`seat 4 on shared LM 'casual' is already used by a cab on 'home-a'…`); its relay answers it
+  locally (it boots, but outside the shared store). On isolated LMs the same seat in two homes
+  is not a collision.
+- **Configurable.** Stand-in: `"seatConflict": "keep" | "replace"` (settings menu → Advanced →
+  "Seat already taken", or `--seat-conflict`). Relay: `--seat-conflict keep|replace`. Hub: per LM
+  `"seatConflict"`. `replace` lets the newcomer take the seat and drops the old cab's link (on the
+  hub: the old cab gets `CabRefused` and is answered locally by its relay); the replaced cab can't
+  flip it back while the newcomer is active.
+
+Cabs on a non-standard session port (only seen in tests) have no seat number; they are listed
+as seat `?` and never collide.

@@ -235,6 +235,29 @@ using var sigTerm = System.Runtime.InteropServices.PosixSignalRegistration.Creat
 
 var cabSessionPorts = new ConcurrentDictionary<string, IPEndPoint>();
 var links = new ConcurrentDictionary<string, LinkState>();
+var seatGuard = new SeatGuard(SeatGuard.Parse(cfg.SeatConflict));
+long NowMs() => Environment.TickCount64;
+
+/// <summary>False = drop this packet: its seat is held by another live cab (seatConflict keep).</summary>
+bool SeatAllows(IPEndPoint cabSession, bool claim)
+{
+    var d = claim ? seatGuard.Claim(cabSession, NowMs()) : seatGuard.Peek(cabSession, NowMs());
+    if (d.Verdict == SeatVerdict.Allow || d.Holder is null || d.Seat is not int seat) return true;
+    if (d.Verdict == SeatVerdict.Refuse)
+    {
+        if (throttle.Allow($"seat:{seat}:{cabSession.Address}", out _))
+        {
+            log.Warn(EventText.SeatTaken(seat, CabLabel(d.Holder), d.Holder.Address, cabSession.Address));
+            ui?.Notify(FriendlyText.SeatTaken(seat, cabNames.Number(d.Holder), cabSession.Address.ToString()), LogLevel.Warn);
+        }
+        return false;
+    }
+    if (!claim) return true;
+    if (links.TryRemove(d.Holder.ToString(), out var old)) old.Ticking = false;
+    log.Warn(EventText.SeatReplaced(seat, CabLabel(d.Holder), d.Holder.Address, cabSession.Address));
+    ui?.Notify(FriendlyText.SeatReplaced(seat, cabNames.Number(d.Holder), cabSession.Address.ToString()), LogLevel.Warn);
+    return true;
+}
 
 string CabLabel(IPEndPoint ep) => cabNames.Name(ep);
 
@@ -289,6 +312,7 @@ async Task TickLoop(LinkState link)
                 ui?.Notify(FriendlyText.Left(cabNames.Number(link.Peer), idleStopSeconds), LogLevel.Warn);
                 Log($"LINK stop peer={link.Peer} (sent {link.TicksSent} ticks)");
                 links.TryRemove(link.Peer.ToString(), out _);
+                seatGuard.Release(link.Peer);
                 return;
             }
 
@@ -541,6 +565,11 @@ async Task ReceiveLoop(ushort localPort, UdpClient s)
             }
             Log($"  discovery announcer={announce.Address}:{announce.Port} flag={announce.Flag} group={announce.Group} role={announce.Role} index={announce.TerminalIndex} sessionPort={announce.SessionPort}");
             if (!respond) continue;
+            if (announce.Address is { } annAddr)
+            {
+                var annPort = announce.SessionPort != 0 ? announce.SessionPort : (ushort)(DiscoveryPacket.ClientSessionPortBase + announce.TerminalIndex);
+                if (!SeatAllows(new IPEndPoint(annAddr, annPort), claim: false)) continue; // seat held by another live cab: stay silent
+            }
             var reply = discovery.TryBuildReply(data, out var cab);
             if (reply is null || cab is null) { Log("  (not a cab announce; no reply)"); continue; }
             await Send(discoverySocket, basePort, reply, new IPEndPoint(cab.Address, basePort), $"discovery-reply group={discovery.CurrentGroup}");
@@ -553,6 +582,7 @@ async Task ReceiveLoop(ushort localPort, UdpClient s)
 
         if (localPort == sessionPort && sessionSocket is not null)
         {
+            if (!SeatAllows(from, claim: true)) continue;
             await HandleSession(localPort, sessionSocket, from, data);
         }
     }
@@ -599,6 +629,7 @@ string Reload()
     log.MaxFiles = next.LogMaxFiles;
     allowCabs = next.BuildAllowList();
     discovery.AllowedCabs = allowCabs;
+    seatGuard.Policy = SeatGuard.Parse(next.SeatConflict);
     announceMs = next.AnnounceIntervalMs;
     if (ui is not null)
     {

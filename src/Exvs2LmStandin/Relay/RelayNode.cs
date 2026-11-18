@@ -32,6 +32,14 @@ public sealed class RelayOptions
     public int InjectJitterMs { get; init; }
     public double TickMs { get; init; } = 1000.0 / 60;
     public int IdleSeconds { get; init; } = 120;
+    /// <summary>Named LM to join on the hub (null = the hub's default).</summary>
+    public string? Lm { get; init; }
+    /// <summary>Join code for a private LM. Never logged.</summary>
+    public string? LmCode { get; init; }
+    /// <summary>Wait before retrying after the hub refused the join (missing, full, wrong code).</summary>
+    public int JoinRetryMs { get; init; } = 30_000;
+    /// <summary>Second cab on a seat a live cab holds (on this LAN): keep the first (default) or let the newcomer take over.</summary>
+    public Exvs2LmStandin.Session.SeatConflictPolicy SeatConflict { get; init; } = Exvs2LmStandin.Session.SeatConflictPolicy.Keep;
     public CabAllowList AllowedCabs { get; init; } = new();
     public Action<string> Info { get; init; } = _ => { };
     public Action<string> Warn { get; init; } = _ => { };
@@ -45,6 +53,8 @@ public sealed class RelayOptions
 /// authenticated, encrypted TCP connection to the hub. The hub's replies are sent to the cab
 /// reliably. While the hub is down it can answer from its built-in LM (LocalFallback).
 /// </summary>
+public sealed class LmJoinException(string message) : Exception(message);
+
 public sealed class RelayNode : IAsyncDisposable
 {
     private sealed class RelayCab
@@ -53,6 +63,10 @@ public sealed class RelayNode : IAsyncDisposable
         public ushort Key { get; set; }
         public bool Up { get; set; }
         public required LmApplication Local { get; set; }
+        /// <summary>The hub gave this cab no seat: answer it locally.</summary>
+        public bool Refused { get; set; }
+        /// <summary>Sent to the hub but not answered yet; replayed locally if the hub refuses the cab.</summary>
+        public List<(byte Kind, byte[] Payload)> Unanswered { get; } = new();
     }
 
     private readonly RelayOptions _o;
@@ -71,15 +85,53 @@ public sealed class RelayNode : IAsyncDisposable
     private DelayLine? _toHub;
     private DelayLine? _fromHub;
     private ushort _nextKey;
+    private readonly Dictionary<IPAddress, long> _otherLmWarned = new();
+    private readonly Dictionary<string, long> _seatWarned = new();
+    private Exvs2LmStandin.Session.SeatGuard _seats = null!;
 
     public RelayNode(RelayOptions options)
     {
         _o = options;
         _discovery = new DiscoveryService(options.LanIp, options.DiscoveryPort, 48000, options.Group) { AllowedCabs = options.AllowedCabs };
+        _seats = new Exvs2LmStandin.Session.SeatGuard(options.SeatConflict);
+    }
+
+    /// <summary>Seats taken on this LAN right now (1-16), with the cab holding each.</summary>
+    public IReadOnlyList<Exvs2LmStandin.Session.SeatHolder> TakenSeats => _seats.Snapshot();
+
+    /// <summary>Seat check for a cab endpoint. False = ignore it (another live cab holds the seat). Logs once a minute per seat and cab.</summary>
+    private bool SeatAllows(IPEndPoint cab, bool claim)
+    {
+        var d = claim ? _seats.Claim(cab, Now) : _seats.Peek(cab, Now);
+        if (d.Verdict == Exvs2LmStandin.Session.SeatVerdict.Allow || d.Holder is null) return true;
+        if (d.Verdict == Exvs2LmStandin.Session.SeatVerdict.Refuse)
+        {
+            var key = $"{d.Seat}:{cab.Address}";
+            lock (_seatWarned)
+            {
+                if (_seatWarned.TryGetValue(key, out var at) && Now - at < 60_000) return false;
+                _seatWarned[key] = Now;
+            }
+            _o.Warn($"seat {d.Seat} is already used by the cab at {d.Holder.Address} (since {d.HolderSince:HH:mm:ss} UTC); ignoring the second cab at {cab.Address}. Give one of them another seat number in its test menu.");
+            return false;
+        }
+        if (!claim) return true;
+        TunnelMessage? down = null;
+        lock (_lock)
+        {
+            if (_cabs.Remove(d.Holder.ToString(), out var old) && old.Up) { _byKey.Remove(old.Key); down = TunnelMessage.CabDown(old.Key); }
+        }
+        if (down is not null) SendToHub(down);
+        _o.Warn($"seat {d.Seat} taken over by the cab at {cab.Address}; dropped the cab at {d.Holder.Address} (seat conflict = replace)");
+        return true;
     }
 
     public ushort SessionPort { get; private set; }
     public bool HubConnected => _tunnel is not null;
+    /// <summary>The LM joined on the hub (id), or null while not joined.</summary>
+    public string? JoinedLm { get; private set; }
+    public string? JoinedLmName { get; private set; }
+    public string? LastJoinError { get; private set; }
     public double? LastRttMs { get; private set; }
     public int CabCount { get { lock (_lock) return _cabs.Values.Count(c => c.Link.IsEstablished); } }
     public long LocalAnswers;
@@ -154,10 +206,19 @@ public sealed class RelayNode : IAsyncDisposable
         if (!_o.Discovery) return;
         if (announce.IsLm)
         {
-            if (!announce.Address.Equals(_o.LanIp)) _o.Warn($"another LM is announcing from {announce.Address}; cabs will show error 21-11");
+            if (announce.Address.Equals(_o.LanIp)) return;
+            // The other LM's announce arrives on every seat port: warn once per LM per minute, not 16 times.
+            lock (_otherLmWarned)
+            {
+                if (_otherLmWarned.TryGetValue(announce.Address, out var at) && Now - at < 60_000) return;
+                _otherLmWarned[announce.Address] = Now;
+            }
+            _o.Warn($"another LM is announcing from {announce.Address}; cabs will show error 21-11");
             return;
         }
 
+        var cabSession = new IPEndPoint(announce.Address, announce.SessionPort != 0 ? announce.SessionPort : (ushort)(48001 + announce.TerminalIndex));
+        if (!SeatAllows(cabSession, claim: false)) return; // seat held by another live cab: stay silent
         var reply = _discovery.TryBuildReply(data, out var cab);
         if (reply is null || cab is null || _discoverySocket is null) return;
         await _discoverySocket.SendAsync(reply, new IPEndPoint(cab.Address, _o.DiscoveryPort));
@@ -166,6 +227,7 @@ public sealed class RelayNode : IAsyncDisposable
 
     private async Task OnSession(IPEndPoint from, byte[] data)
     {
+        if (!SeatAllows(from, claim: true)) return;
         var sends = new List<byte[]>();
         var toHub = new List<TunnelMessage>();
         lock (_lock)
@@ -194,7 +256,8 @@ public sealed class RelayNode : IAsyncDisposable
                 cab.Up = true;
                 _byKey[cab.Key] = cab;
                 toHub.Add(TunnelMessage.CabUp(cab.Key, from.Address, (ushort)from.Port));
-                _o.Info($"cab {from.Address} joined");
+                var seat = Exvs2LmStandin.Session.SeatGuard.SeatOf(from);
+                _o.Info($"cab {from.Address} joined{(seat is int st ? $" (seat {st})" : "")}");
             }
 
             foreach (var m in input.Messages)
@@ -205,16 +268,15 @@ public sealed class RelayNode : IAsyncDisposable
                     continue;
                 }
 
-                if (_tunnel is not null) { toHub.Add(TunnelMessage.App(cab.Key, m.Kind, m.Payload)); continue; }
-                if (_o.LocalFallback)
+                if (_tunnel is not null && !cab.Refused)
                 {
-                    Interlocked.Increment(ref LocalAnswers);
-                    foreach (var o in cab.Local.Handle(m.Kind, m.Payload, out var ev, out _))
-                    {
-                        if (o.ToOthers) continue; // in-store relays need the hub's view of all cabs
-                        if (o.DelayMs > 0) { var c = cab; var oo = o; _ = Task.Run(async () => { await Task.Delay(oo.DelayMs); await EnqueueAndSend(c, oo.Kind, oo.Payload); }); }
-                        else sends.AddRange(cab.Link.Enqueue(o.Kind, o.Payload, Now));
-                    }
+                    if (cab.Unanswered.Count < 64) cab.Unanswered.Add((m.Kind, m.Payload));
+                    toHub.Add(TunnelMessage.App(cab.Key, m.Kind, m.Payload));
+                    continue;
+                }
+                if (_o.LocalFallback || cab.Refused)
+                {
+                    sends.AddRange(AnswerLocally(cab, m.Kind, m.Payload));
                     continue;
                 }
 
@@ -227,6 +289,20 @@ public sealed class RelayNode : IAsyncDisposable
     }
 
     private LmApplication NewLocalApp() => new(_o.LanIp, 48000);
+
+    /// <summary>Built-in LM answer for one message (call under _lock). Delayed replies are sent later.</summary>
+    private List<byte[]> AnswerLocally(RelayCab cab, byte kind, byte[] payload)
+    {
+        var sends = new List<byte[]>();
+        Interlocked.Increment(ref LocalAnswers);
+        foreach (var o in cab.Local.Handle(kind, payload, out _, out _))
+        {
+            if (o.ToOthers) continue; // in-store relays need the hub's view of all cabs
+            if (o.DelayMs > 0) { var c = cab; var oo = o; _ = Task.Run(async () => { await Task.Delay(oo.DelayMs); await EnqueueAndSend(c, oo.Kind, oo.Payload); }); }
+            else sends.AddRange(cab.Link.Enqueue(o.Kind, o.Payload, Now));
+        }
+        return sends;
+    }
 
     private async Task EnqueueAndSend(RelayCab cab, byte kind, byte[] payload)
     {
@@ -261,6 +337,7 @@ public sealed class RelayNode : IAsyncDisposable
                         if (Now - cab.Link.LastActivityMs > _o.IdleSeconds * 1000L)
                         {
                             _cabs.Remove(key);
+                            _seats.Release(cab.Link.Peer);
                             if (cab.Up) { _byKey.Remove(cab.Key); gone.Add(TunnelMessage.CabDown(cab.Key)); }
                             _o.Info($"cab {cab.Link.Peer.Address} left (no packets for {_o.IdleSeconds} s)");
                             continue;
@@ -320,12 +397,20 @@ public sealed class RelayNode : IAsyncDisposable
                     c.CancelAfter(10_000);
                     await tcp.ConnectAsync(_o.HubHost, _o.HubPort, c.Token);
                     conn = await TunnelConnection.ConnectAsClientAsync(tcp.GetStream(), _o.RelayId, _o.Token, c.Token);
+                    var joined = await JoinAsync(conn, _o.Lm, _o.LmCode, c.Token);
+                    if (!joined.Ok) throw new LmJoinException(joined.Error ?? "refused");
+                    JoinedLm = joined.Lm;
+                    JoinedLmName = joined.Name;
+                    LastJoinError = null;
+                    if (joined.Group is uint g) _discovery.FallbackGroup = g;
+                    _o.Info($"joined LM '{joined.Lm}' ({joined.Name}) on the hub{(joined.Shared ? " - shared LM (experimental): cabs on other relays are in the same store" : "")}");
                 }
 
                 await conn.SendAsync(TunnelMessage.RelayInfo(_o.LanIp, (ushort)_o.Seats), _cts.Token);
                 List<(ushort, byte, byte[])> flush;
                 lock (_lock)
                 {
+                    foreach (var cab in _byKey.Values) { cab.Refused = false; cab.Unanswered.Clear(); }
                     foreach (var cab in _byKey.Values)
                         conn.SendAsync(TunnelMessage.CabUp(cab.Key, cab.Link.Peer.Address, (ushort)cab.Link.Peer.Port), _cts.Token).GetAwaiter().GetResult();
                     flush = _pending.ToList();
@@ -340,6 +425,14 @@ public sealed class RelayNode : IAsyncDisposable
                 _o.Warn("hub connection closed");
             }
             catch (OperationCanceledException) when (_cts.IsCancellationRequested) { break; }
+            catch (LmJoinException jx)
+            {
+                if (LastJoinError != jx.Message)
+                    _o.Warn($"hub refused LM '{_o.Lm ?? "(hub default)"}': {jx.Message}{(_o.LocalFallback ? "; answering cabs locally" : "; cabs get no answers")}. Retrying every {_o.JoinRetryMs / 1000} s.");
+                LastJoinError = jx.Message;
+                announcedDown = true;
+                attempt = int.MaxValue / 2;
+            }
             catch (Exception ex)
             {
                 if (!announcedDown || ex is TunnelAuthException)
@@ -348,13 +441,16 @@ public sealed class RelayNode : IAsyncDisposable
             }
             finally
             {
+                JoinedLm = null; JoinedLmName = null;
                 lock (_lock) { if (ReferenceEquals(_tunnel, conn)) _tunnel = null; }
                 LastRttMs = null;
                 if (conn is not null) await conn.DisposeAsync();
                 tcp?.Dispose();
             }
 
-            try { await Task.Delay(backoff[Math.Min(attempt++, backoff.Length - 1)], _cts.Token); } catch (OperationCanceledException) { break; }
+            var wait = attempt >= int.MaxValue / 2 ? _o.JoinRetryMs : backoff[Math.Min(attempt, backoff.Length - 1)];
+            attempt = attempt >= int.MaxValue / 2 ? 0 : attempt + 1;
+            try { await Task.Delay(wait, _cts.Token); } catch (OperationCanceledException) { break; }
         }
     }
 
@@ -413,15 +509,59 @@ public sealed class RelayNode : IAsyncDisposable
             case TunnelType.Ping:
                 SendToHub(TunnelMessage.Pong(m.Time));
                 break;
+            case TunnelType.CabRefused:
+            {
+                var why = System.Text.Encoding.UTF8.GetString(m.Payload ?? Array.Empty<byte>());
+                RelayCab? cab;
+                var sends = new List<byte[]>();
+                lock (_lock)
+                {
+                    _byKey.TryGetValue(m.Key, out cab);
+                    if (cab is null) return;
+                    cab.Refused = true;
+                    foreach (var (k, p) in cab.Unanswered) sends.AddRange(AnswerLocally(cab, k, p));
+                    cab.Unanswered.Clear();
+                }
+                _o.Warn($"hub gave cab {cab.Link.Peer.Address} no seat ({TunnelConnection.Safe(why)}); answering it locally");
+                foreach (var d in sends) await SendUdp(d, cab.Link.Peer);
+                break;
+            }
             case TunnelType.App:
             {
                 RelayCab? cab;
-                lock (_lock) _byKey.TryGetValue(m.Key, out cab);
+                lock (_lock) { _byKey.TryGetValue(m.Key, out cab); cab?.Unanswered.Clear(); }
                 if (cab is null) return; // cab rebooted meanwhile
                 Interlocked.Increment(ref HubAnswers);
                 await EnqueueAndSend(cab, m.Kind, m.Payload!);
                 break;
             }
+        }
+    }
+
+    /// <summary>Waits for the hub's answer to a JOIN (other messages before it are ignored).</summary>
+    private static async Task<JoinResult> JoinAsync(TunnelConnection conn, string? lm, string? code, CancellationToken ct)
+    {
+        await conn.SendAsync(TunnelMessage.Data(TunnelType.Join, LmJson.Encode(new JoinRequest(lm, code))), ct);
+        while (true)
+        {
+            var m = await conn.ReceiveAsync(ct) ?? throw new TunnelAuthException("hub closed the connection");
+            if (m.Type != TunnelType.JoinResult) continue;
+            return LmJson.Decode<JoinResult>(m.Payload) ?? new JoinResult(false, null, null, "unreadable answer from the hub", null, false);
+        }
+    }
+
+    /// <summary>Asks the hub which LMs this relay may join (the LM browser). One short connection.</summary>
+    public static async Task<List<LmListing>> ListLmsAsync(string host, int port, string relayId, byte[] token, CancellationToken ct, JoinRequest? only = null)
+    {
+        using var tcp = new TcpClient { NoDelay = true };
+        await tcp.ConnectAsync(host, port, ct);
+        await using var conn = await TunnelConnection.ConnectAsClientAsync(tcp.GetStream(), relayId, token, ct);
+        await conn.SendAsync(TunnelMessage.Data(TunnelType.List, only is null ? Array.Empty<byte>() : LmJson.Encode(only)), ct);
+        while (true)
+        {
+            var m = await conn.ReceiveAsync(ct) ?? throw new TunnelAuthException("hub closed the connection");
+            if (m.Type != TunnelType.ListReply) continue;
+            return LmJson.Decode<List<LmListing>>(m.Payload) ?? new();
         }
     }
 

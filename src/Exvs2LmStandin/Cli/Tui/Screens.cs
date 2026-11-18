@@ -79,10 +79,22 @@ public static class Screens
             .Add(new string(box.H, Math.Max(0, inner - 1 - title.Length)) + box.TR, Theme.Border));
         if (s.Cabs.Count == 0)
             lines.Add(Row(box, width, new Line(" Waiting for cabs... start your game on this network.", Theme.Dim)));
+        else
+            lines.Add(Row(box, width, SeatMap(s.Cabs, s.Seats, box)));
         foreach (var c in s.Cabs.OrderBy(c => c.Number).Take(16))
             lines.Add(Row(box, width, CabLine(c, box)));
         lines.Add(new Line().Add(box.BL + new string(box.H, inner) + box.BR, Theme.Border));
         return lines;
+    }
+
+    /// <summary>Which seats (1-16) are taken: the number in a bright box when taken, a dot when free.</summary>
+    public static Line SeatMap(IReadOnlyList<CabRow> cabs, int seats, BoxChars box)
+    {
+        var taken = cabs.Where(c => c.Linked && c.Seat is not null).Select(c => c.Seat!.Value).ToHashSet();
+        var l = new Line().Add(" SEATS ", Theme.Dim);
+        for (var i = 1; i <= Math.Clamp(seats, 1, 16); i++)
+            l = taken.Contains(i) ? l.Add($"[{i}]", Theme.Accent) : l.Add($" {(box.H == '-' ? "." : "·")}{(i >= 10 ? " " : "")} ", Theme.Dim);
+        return l;
     }
 
     public static Line CabLine(CabRow c, BoxChars box)

@@ -29,6 +29,16 @@ Linux version and a friendlier, game-style console.
 - Defaults: missing `listen` now means `auto` (was `127.0.0.1`); `logLevel` `info` (was `debug`)
   and `rawPackets` off (was on). Files that set them are unaffected.
 - Quitting from the prompt asks for confirmation.
+- **Relay 0.3.1-test: named LMs and seats.** The hub can host several named LMs (`--lms-file`):
+  public or private with a join code, max cabs, group, serial, and isolated or
+  shared-experimental sharing. Relays pick one with `--lm` / `--lm-code-file`, and
+  `relay list-lms` / `relay seats` show the LM browser and seat map. Relay tokens can be limited
+  to some LMs. If an LM is missing, full or refused, the relay answers locally and the cab stays up.
+- **Seat map and seat collisions** (stand-in, relay and hub). The CABS panel shows which seats
+  are taken. A second cab on a seat that a live cab holds is ignored by default
+  (`seatConflict: keep`), with a clear warning naming the seat; `replace` lets the newcomer take
+  over.
+- Relay: the "another LM is announcing" warning is printed once per LM per minute, not once per seat.
 - **Experimental LM relay** (`relay`, `hub`, `relay-token` commands): the relay answers discovery
   and runs the cab links on the LAN, the hub runs the LM remotely over one authenticated,
   encrypted TCP connection. Latency injection for testing. Timing analysis and design in

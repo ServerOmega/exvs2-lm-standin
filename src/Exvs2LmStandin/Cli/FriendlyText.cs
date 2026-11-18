@@ -12,6 +12,8 @@ public static class FriendlyText
     public static string CardIn(int n) => $"{Cab(n)}: card inserted";
     public static string ExitSave(int n) => $"{Cab(n)}: test menu closed (Exit & Save)";
     public static string AnotherLm(string ip) => $"Another LM was found at {ip}. Close it or you'll get error 21-11.";
+    public static string SeatTaken(int seat, int holder, string newcomerIp) => $"Seat {seat} is already used by {Cab(holder)}. Ignoring the second cab at {newcomerIp}: change its seat number in the test menu.";
+    public static string SeatReplaced(int seat, int holder, string newcomerIp) => $"Seat {seat}: {newcomerIp} took over from {Cab(holder)}.";
     public static string SendFailed(string ip) => $"Couldn't reach {ip}. Check the network cable, Wi-Fi or firewall.";
 
     public static string[] AlreadyRunning(string ip) => new[]

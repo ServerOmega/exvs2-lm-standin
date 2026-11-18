@@ -8,6 +8,7 @@
   "sessionMode": "respond",
   "lmSerialFile": null,
   "allowCabs": [],
+  "seatConflict": "keep",
   "logDir": "logs",
   "logLevel": "info",
   "rawPackets": false,

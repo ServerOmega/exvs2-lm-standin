@@ -12,7 +12,7 @@ public sealed class DiscoveryService
     public IPAddress AdvertiseAddress { get; }
     public ushort DiscoveryPort { get; }
     public ushort SessionPort { get; }
-    public uint FallbackGroup { get; }
+    public uint FallbackGroup { get; set; }
 
     /// <summary>Cabs this stand-in answers. Empty = every cab (default).</summary>
     public CabAllowList AllowedCabs { get; set; } = new();

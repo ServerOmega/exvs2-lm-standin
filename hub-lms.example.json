@@ -1,0 +1,10 @@
+// Named LMs for the relay hub (EXPERIMENTAL). Use with: hub --lms-file hub-lms.json
+// See docs/RELAY.md section 10. Join codes go in a separate file next to this one.
+{
+  "default": "main",
+  "lms": [
+    { "id": "main", "name": "Main", "description": "default LM" },
+    { "id": "casual", "name": "Casuals", "description": "anyone welcome", "maxCabs": 16 },
+    { "id": "friends", "name": "Friends", "visibility": "private", "joinCodeFile": "friends.code", "maxCabs": 8 }
+  ]
+}

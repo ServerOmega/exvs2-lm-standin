@@ -45,12 +45,14 @@ public static class EventText
         _ => $"state {state}",
     };
 
-    /// <summary>Seat = terminal index, from the cab's session port (48001 + index).</summary>
-    public static int? Seat(IPEndPoint cabSession)
-    {
-        var idx = cabSession.Port - DiscoveryPacket.ClientSessionPortBase;
-        return idx is >= 0 and < 16 ? idx : null;
-    }
+    /// <summary>Seat 1-16 = terminal index + 1, from the cab's session port (48000 + seat).</summary>
+    public static int? Seat(IPEndPoint cabSession) => Exvs2LmStandin.Session.SeatGuard.SeatOf(cabSession);
+
+    public static string SeatTaken(int seat, string holder, IPAddress holderIp, IPAddress newcomer) =>
+        $"Seat {seat} is already used by {holder} ({holderIp}); ignoring the second cab at {newcomer}. Give one of them another seat number in its test menu.";
+
+    public static string SeatReplaced(int seat, string holder, IPAddress holderIp, IPAddress newcomer) =>
+        $"Seat {seat} taken over by {newcomer}; dropped {holder} ({holderIp}) (seatConflict = replace).";
 
     public static string Discovery(string cab, IPAddress ip, uint group, int sessionPort) =>
         $"Discovery from {cab} ({ip}) group {group} port {sessionPort}";

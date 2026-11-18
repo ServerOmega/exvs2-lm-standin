@@ -1,0 +1,506 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using Exvs2LmStandin.Cli.Tui;
+using Exvs2LmStandin.Config;
+using Exvs2LmStandin.Relay;
+using Exvs2LmStandin.Session;
+using Xunit;
+using SimCab = Exvs2LmStandin.Tests.RelayEndToEndTests.SimCab;
+
+namespace Exvs2LmStandin.Tests;
+
+public class SeatGuardTests
+{
+    static IPEndPoint Ep(string ip, int port) => new(IPAddress.Parse(ip), port);
+
+    [Fact]
+    public void FirstCabHoldsSeat_SecondIpIsRefused_SameIpMayReconnect()
+    {
+        var g = new SeatGuard();
+        Assert.Equal(SeatVerdict.Allow, g.Claim(Ep("10.0.0.5", 48004), 0).Verdict);
+        var d = g.Claim(Ep("10.0.0.6", 48004), 100);
+        Assert.Equal(SeatVerdict.Refuse, d.Verdict);
+        Assert.Equal(4, d.Seat);
+        Assert.Equal(IPAddress.Parse("10.0.0.5"), d.Holder!.Address);
+        Assert.Equal(SeatVerdict.Allow, g.Claim(Ep("10.0.0.5", 48004), 200).Verdict); // reboot of the same cab
+        Assert.Equal(SeatVerdict.Allow, g.Claim(Ep("10.0.0.6", 48005), 200).Verdict); // another seat is fine
+        Assert.Equal(new[] { 4, 5 }, g.Snapshot().Select(s => s.Seat));
+    }
+
+    [Fact]
+    public void SilentHolder_LosesSeatAfterHoldTime()
+    {
+        var g = new SeatGuard(SeatConflictPolicy.Keep, holdMs: 5000);
+        g.Claim(Ep("10.0.0.5", 48001), 0);
+        Assert.Equal(SeatVerdict.Refuse, g.Claim(Ep("10.0.0.6", 48001), 4000).Verdict);
+        Assert.Equal(SeatVerdict.Allow, g.Claim(Ep("10.0.0.6", 48001), 5001 + 0).Verdict);
+        Assert.Equal(IPAddress.Parse("10.0.0.6"), g.Snapshot().Single().Cab.Address);
+    }
+
+    [Fact]
+    public void ReplacePolicy_NewcomerTakesOver_PeekChangesNothing_ReleaseFrees()
+    {
+        var g = new SeatGuard(SeatConflictPolicy.Replace);
+        g.Claim(Ep("10.0.0.5", 48002), 0);
+        Assert.Equal(SeatVerdict.Replace, g.Peek(Ep("10.0.0.6", 48002), 10).Verdict);
+        Assert.Equal(IPAddress.Parse("10.0.0.5"), g.Snapshot().Single().Cab.Address); // peek didn't claim
+        var d = g.Claim(Ep("10.0.0.6", 48002), 20);
+        Assert.Equal(SeatVerdict.Replace, d.Verdict);
+        Assert.Equal(IPAddress.Parse("10.0.0.5"), d.Holder!.Address);
+        Assert.Equal(SeatVerdict.Refuse, g.Claim(Ep("10.0.0.5", 48002), 30).Verdict); // the replaced cab can't flip it back
+        g.Release(Ep("10.0.0.5", 48002)); // old holder's late release must not free the new holder's seat
+        Assert.Single(g.Snapshot());
+        g.Release(Ep("10.0.0.6", 48002));
+        Assert.Empty(g.Snapshot());
+    }
+
+    [Fact]
+    public void NonStandardPort_HasNoSeat_AlwaysAllowed()
+    {
+        var g = new SeatGuard();
+        Assert.Null(SeatGuard.SeatOf(Ep("10.0.0.5", 50000)));
+        Assert.Equal(16, SeatGuard.SeatOf(Ep("10.0.0.5", 48016)));
+        Assert.Equal(SeatVerdict.Allow, g.Claim(Ep("10.0.0.5", 50000), 0).Verdict);
+        Assert.Equal(SeatVerdict.Allow, g.Claim(Ep("10.0.0.6", 50000), 0).Verdict);
+        Assert.Empty(g.Snapshot());
+    }
+
+    [Theory]
+    [InlineData("keep", SeatConflictPolicy.Keep)]
+    [InlineData("REPLACE", SeatConflictPolicy.Replace)]
+    [InlineData(null, SeatConflictPolicy.Keep)]
+    public void Policy_Parses(string? text, SeatConflictPolicy want) => Assert.Equal(want, SeatGuard.Parse(text));
+
+    [Fact]
+    public void Policy_Unknown_Throws() => Assert.Throws<ArgumentException>(() => SeatGuard.Parse("kick"));
+
+    [Fact]
+    public void StandinConfig_SeatConflict_DefaultsToKeep_AndIsValidated()
+    {
+        Assert.Equal("keep", new StandinConfig().SeatConflict);
+        var c = StandinConfig.FromJson("{\"seatConflict\":\"replace\"}");
+        Assert.Empty(c.Validate());
+        Assert.Contains(StandinConfig.FromJson("{\"seatConflict\":\"evict\"}").Validate(), e => e.StartsWith("seatConflict"));
+        Assert.Contains(SettingsCatalog.All, d => d.Key == "seatConflict");
+    }
+
+    [Fact]
+    public void CabsPanel_ShowsTakenSeats()
+    {
+        var cabs = new[]
+        {
+            new CabRow(1, "192.168.1.69", 4, true, 2, 0, TimeSpan.FromMinutes(3)),
+            new CabRow(2, "192.168.1.70", 11, true, 2, 0, TimeSpan.FromMinutes(1)),
+            new CabRow(3, "192.168.1.71", 7, false, null, 0, null), // still connecting: not a taken seat yet
+        };
+        var map = Screens.SeatMap(cabs, 16, BoxChars.Ascii).Plain;
+        Assert.StartsWith(" SEATS ", map);
+        Assert.Contains("[4]", map);
+        Assert.Contains("[11]", map);
+        Assert.DoesNotContain("[7]", map);
+        Assert.DoesNotContain("[1]", map);
+        Assert.Contains(Screens.CabsPanel(new UiState { Cabs = cabs }, BoxChars.Ascii, 80), l => l.Plain.Contains("[4]"));
+    }
+}
+
+public class LmCatalogTests
+{
+    [Fact]
+    public void Default_IsOnePublicMain() => Assert.Equal("main", LmCatalog.Single().DefaultId);
+
+    [Fact]
+    public void Load_ReadsJson_CodeFromFile_NoCodeInListing()
+    {
+        var dir = Directory.CreateTempSubdirectory("lmcat").FullName;
+        File.WriteAllText(Path.Combine(dir, "friends.code"), "sekrit-123\n");
+        File.WriteAllText(Path.Combine(dir, "lms.json"), """
+            { // comments allowed
+              "default": "casual",
+              "lms": [
+                { "id": "main", "name": "Main" },
+                { "id": "casual", "name": "Casuals", "description": "anyone", "maxCabs": 8, "group": 5 },
+                { "id": "friends", "name": "Friends", "visibility": "private", "joinCodeFile": "friends.code", "sharing": "shared-experimental", "seatConflict": "replace" },
+              ]
+            }
+            """);
+        var c = LmCatalog.Load(Path.Combine(dir, "lms.json"));
+        Assert.Equal("casual", c.DefaultId);
+        var f = c.Find("friends")!;
+        Assert.False(f.Public);
+        Assert.True(f.CodeMatches("sekrit-123"));
+        Assert.False(f.CodeMatches("sekrit-12"));
+        Assert.False(f.CodeMatches(null));
+        Assert.Equal(LmSharing.SharedExperimental, f.Sharing);
+        Assert.Equal(SeatConflictPolicy.Replace, f.SeatConflict);
+        Assert.Equal(8, c.Find("casual")!.MaxCabs);
+        Assert.Equal(5u, c.Find("casual")!.Group);
+        Assert.True(c.Find("main")!.CodeMatches(null));
+    }
+
+    [Theory]
+    [InlineData("""{"lms":[{"id":"a","maxCabs":17}]}""", "maxCabs")]
+    [InlineData("""{"lms":[{"id":"a","visibility":"private"}]}""", "no join code")]
+    [InlineData("""{"lms":[{"id":"a"},{"id":"a"}]}""", "twice")]
+    [InlineData("""{"default":"b","lms":[{"id":"a"}]}""", "default")]
+    [InlineData("""{"lms":[{"id":"Bad Id"}]}""", "must be")]
+    [InlineData("""{"lms":[]}""", "at least one")]
+    [InlineData("""{"lms":[{"id":"a","sharing":"yes"}]}""", "sharing")]
+    public void Load_RejectsBadLists(string json, string why)
+    {
+        var p = Path.Combine(Directory.CreateTempSubdirectory("lmcat").FullName, "lms.json");
+        File.WriteAllText(p, json);
+        Assert.Contains(why, Assert.Throws<ArgumentException>(() => LmCatalog.Load(p)).Message);
+    }
+
+    [Fact]
+    public void RelaysFile_TokenRestrictsLms()
+    {
+        var (tokens, allowed) = RelaysFile.Parse(new[]
+        {
+            "# comment",
+            "home-a token-aaaaaaaaaaaaaaaaaaaa casual,friends",
+            "home-b token-bbbbbbbbbbbbbbbbbbbb *",
+            "home-c token-cccccccccccccccccccc",
+        }, "relays.txt");
+        Assert.Equal(3, tokens.Count);
+        Assert.Equal(new[] { "casual", "friends" }, allowed["home-a"].OrderBy(x => x));
+        Assert.False(allowed.ContainsKey("home-b"));
+        Assert.False(allowed.ContainsKey("home-c"));
+        Assert.Throws<ArgumentException>(() => RelaysFile.Parse(new[] { "only-an-id" }, "x"));
+    }
+
+    [Fact]
+    public void RewriteLmId_ChangesAlignedCopiesOnly()
+    {
+        uint from = 0x02026440, to = 0x03026440;
+        var p = new byte[48];
+        BinaryPrimitives.WriteUInt32LittleEndian(p.AsSpan(4), from);  // header: left alone
+        BinaryPrimitives.WriteUInt32LittleEndian(p.AsSpan(36), from);
+        BinaryPrimitives.WriteUInt32LittleEndian(p.AsSpan(41), from); // unaligned: left alone
+        var r = HubServer.RewriteLmId(p, from, to);
+        Assert.Equal(from, BinaryPrimitives.ReadUInt32LittleEndian(r.AsSpan(4)));
+        Assert.Equal(to, BinaryPrimitives.ReadUInt32LittleEndian(r.AsSpan(36)));
+        Assert.Equal(from, BinaryPrimitives.ReadUInt32LittleEndian(r.AsSpan(41)));
+        Assert.Same(p, HubServer.RewriteLmId(p, from, from));
+    }
+
+    [Fact]
+    public void NewTunnelTypes_RoundTrip()
+    {
+        foreach (var t in new[] { TunnelType.List, TunnelType.ListReply, TunnelType.Join, TunnelType.JoinResult, TunnelType.CabRefused })
+        {
+            var m = TunnelMessage.Data(t, new byte[] { 1, 2, 3 }, 7);
+            Assert.True(TunnelMessage.TryDecode(m.Encode(), out var back));
+            Assert.Equal(t, back.Type); Assert.Equal(7, back.Key); Assert.Equal(new byte[] { 1, 2, 3 }, back.Payload);
+        }
+    }
+
+    [Fact]
+    public void Browser_ShowsSeatsAndHomes_NoIps()
+    {
+        var since = new DateTime(2026, 11, 18, 7, 30, 0, DateTimeKind.Utc);
+        var l = new LmListing("casual", "Casuals", "anyone", 2, 6, 8, 2, true, false,
+            new[] { new SeatInfo(1, "home-a", since), new SeatInfo(4, "home-b", since) });
+        var table = string.Join("\n", LmBrowser.Table(new[] { l }));
+        Assert.Contains("casual", table); Assert.Contains("2/8", table); Assert.Contains("1,4", table); Assert.Contains("[shared]", table);
+        var map = LmBrowser.SeatMap(new[] { l }, "casual").ToList();
+        Assert.Contains(map, s => s.Contains("seat  1  TAKEN  home-a"));
+        Assert.Contains(map, s => s.Contains("seat  4  TAKEN  home-b"));
+        Assert.Contains(map, s => s.Contains("seat  2  free"));
+        Assert.Equal(17, map.Count);
+        Assert.Contains("not found", LmBrowser.SeatMap(Array.Empty<LmListing>(), "x").Single());
+    }
+}
+
+/// <summary>Named LMs end to end on loopback: hub + one or two relays + simulated cabs.</summary>
+public class MultiLmEndToEndTests
+{
+    const string Tok = "multi-lm-test-token-0123456789";
+    static readonly byte[] TokBytes = TunnelCrypto.TokenBytes(Tok);
+    static int _ipBase = 40;
+
+    /// <summary>A fresh 127.0.0.x per test so tests in parallel never share a cab address.</summary>
+    static string NextIp() => $"127.0.{Interlocked.Increment(ref _ipBase)}.";
+
+    static LmCatalog Catalog(LmSharing casualSharing = LmSharing.Isolated, int casualMax = 16, SeatConflictPolicy conflict = SeatConflictPolicy.Keep) => new(new[]
+    {
+        new LmDefinition { Id = "main", Name = "Main" },
+        new LmDefinition { Id = "casual", Name = "Casuals", Description = "anyone", MaxCabs = casualMax, Sharing = casualSharing, SeatConflict = conflict },
+        new LmDefinition { Id = "friends", Name = "Friends", Public = false, JoinCode = "let-me-in-42" },
+    });
+
+    sealed class Rig : IAsyncDisposable
+    {
+        public required HubServer Hub;
+        public List<RelayNode> Relays { get; } = new();
+        public List<string> Log { get; } = new();
+        public void L(string s) { lock (Log) Log.Add(s); }
+        public bool Logged(string part) { lock (Log) return Log.Any(l => l.Contains(part)); }
+        public string All() { lock (Log) return string.Join("\n", Log); }
+
+        public async Task<RelayNode> Relay(string lanIp, string? lm = null, string? code = null, string id = "home-a", bool waitJoin = true, SeatConflictPolicy seat = SeatConflictPolicy.Keep)
+        {
+            var r = new RelayNode(new RelayOptions
+            {
+                LanIp = IPAddress.Parse(lanIp), HubHost = "127.0.0.1", HubPort = Hub.Port, RelayId = id, Token = TokBytes,
+                SessionPort = 0, Discovery = false, Lm = lm, LmCode = code, JoinRetryMs = 60_000, SeatConflict = seat,
+                Info = L, Warn = L, Debug = L,
+            });
+            r.Start();
+            Relays.Add(r);
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 5000 && (waitJoin ? r.JoinedLm is null : r.LastJoinError is null)) await Task.Delay(10);
+            if (waitJoin) Assert.True(r.JoinedLm is not null, All());
+            return r;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            foreach (var r in Relays) await r.DisposeAsync();
+            await Hub.DisposeAsync();
+        }
+    }
+
+    static Rig Start(LmCatalog catalog, Func<string, IReadOnlySet<string>?>? allowed = null)
+    {
+        var rig = new Rig { Hub = null! };
+        rig.Hub = new HubServer(new HubOptions
+        {
+            Listen = new IPEndPoint(IPAddress.Loopback, 0), TokenFor = _ => TokBytes, AllowedLmsFor = allowed ?? (_ => null),
+            Catalog = catalog, Info = rig.L, Debug = rig.L,
+        });
+        rig.Hub.Start();
+        return rig;
+    }
+
+    static byte[] Hello => RelayEndToEndTests.Fixture().Single(e => e.Dir == "cab" && e.Seq == 1).Bytes;
+    static byte[] State(byte state)
+    {
+        var p = (byte[])RelayEndToEndTests.Fixture().Single(e => e.Dir == "cab" && e.Seq == 15).Bytes.Clone();
+        p[28] = state;
+        return p;
+    }
+    static uint LmIdOf(string ip) => 0x00026440u | ((uint)IPAddress.Parse(ip).GetAddressBytes()[3] << 24);
+
+    static async Task<SimCab> Cab(RelayNode relay, string relayIp, string cabIp, int seat)
+    {
+        var c = new SimCab(new IPEndPoint(IPAddress.Parse(relayIp), relay.SessionPort), new IPEndPoint(IPAddress.Parse(cabIp), 48000 + seat));
+        await c.ConnectAsync();
+        await c.SendAsync(0, Hello);
+        Assert.Single(await c.WaitFor(1));
+        return c;
+    }
+
+    static async Task<bool> Until(Func<bool> cond, int ms = 3000)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < ms) { if (cond()) return true; await Task.Delay(10); }
+        return cond();
+    }
+
+    [Fact]
+    public async Task List_ShowsPublicLms_WithSeatsAndHomes_NotPrivateOnes()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog());
+        var relay = await rig.Relay(net + "1", lm: "casual", id: "home-a");
+        await using var cab = await Cab(relay, net + "1", net + "11", 4);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1));
+
+        var list = await RelayNode.ListLmsAsync("127.0.0.1", rig.Hub.Port, "home-b", TokBytes, CancellationToken.None);
+        Assert.Equal(new[] { "main", "casual" }, list.Select(l => l.Id));
+        var casual = list.Single(l => l.Id == "casual");
+        Assert.Equal(1, casual.Cabs); Assert.Equal(15, casual.SeatsFree); Assert.Equal(1, casual.Relays);
+        var seat = Assert.Single(casual.Seats!);
+        Assert.Equal(4, seat.Seat); Assert.Equal("home-a", seat.Relay);
+        Assert.True(list.Single(l => l.Id == "main").IsDefault);
+
+        // Seat map of a private LM needs its code; with it, the LM shows up.
+        Assert.Empty(await RelayNode.ListLmsAsync("127.0.0.1", rig.Hub.Port, "home-b", TokBytes, CancellationToken.None, new JoinRequest("friends", "nope")));
+        Assert.Single(await RelayNode.ListLmsAsync("127.0.0.1", rig.Hub.Port, "home-b", TokBytes, CancellationToken.None, new JoinRequest("friends", "let-me-in-42")));
+        Assert.DoesNotContain("let-me-in-42", rig.All());
+    }
+
+    [Fact]
+    public async Task Join_NamedLm_HubAnswers_DefaultWhenNoneGiven()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog());
+        var a = await rig.Relay(net + "1", lm: "casual");
+        var b = await rig.Relay(net + "2", id: "home-b");
+        Assert.Equal("casual", a.JoinedLm); Assert.Equal("Casuals", a.JoinedLmName);
+        Assert.Equal("main", b.JoinedLm);
+        await using var cab = await Cab(a, net + "1", net + "11", 1);
+        Assert.True(a.HubAnswers > 0);
+        Assert.Equal(0, a.LocalAnswers);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1 && rig.Hub.CabsOn("main") == 0));
+    }
+
+    [Fact]
+    public async Task PrivateLm_RightCodeJoins_WrongCodeFallsBackLocally_CodeNeverLogged()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog());
+        var ok = await rig.Relay(net + "1", lm: "friends", code: "let-me-in-42");
+        Assert.Equal("friends", ok.JoinedLm);
+
+        var bad = await rig.Relay(net + "2", lm: "friends", code: "guess", id: "home-b", waitJoin: false);
+        Assert.Null(bad.JoinedLm);
+        Assert.Contains("wrong join code", bad.LastJoinError);
+        await using var cab = await Cab(bad, net + "2", net + "12", 2); // still boots: answered by the relay itself
+        Assert.True(bad.LocalAnswers > 0);
+        Assert.True(rig.Logged("hub refused LM 'friends'"), rig.All());
+        Assert.DoesNotContain("let-me-in-42", rig.All());
+        Assert.DoesNotContain("guess", rig.All());
+    }
+
+    [Fact]
+    public async Task MissingLm_FallsBackLocally_CabStaysUp()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog());
+        var r = await rig.Relay(net + "1", lm: "nope", waitJoin: false);
+        Assert.Null(r.JoinedLm);
+        Assert.Contains("no LM called 'nope'", r.LastJoinError);
+        await using var cab = await Cab(r, net + "1", net + "11", 3);
+        await cab.SendAsync(2, State(2));
+        Assert.True((await cab.WaitFor(3)).Count >= 3, "status answered locally");
+        Assert.True(r.LocalAnswers >= 2);
+        Assert.Equal(0, r.HubAnswers);
+    }
+
+    [Fact]
+    public async Task FullLm_ExtraCabGetsNoSeat_AnsweredLocally_FirstKeepsHub()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog(casualMax: 1));
+        var r = await rig.Relay(net + "1", lm: "casual");
+        await using var first = await Cab(r, net + "1", net + "11", 1);
+        await using var second = await Cab(r, net + "1", net + "12", 2); // hello still answered (locally)
+        Assert.True(await Until(() => rig.Logged("no seat")), rig.All());
+        Assert.True(rig.Logged("is full (1 cabs)"));
+        Assert.Equal(1, rig.Hub.CabsOn("casual"));
+        Assert.True(r.LocalAnswers >= 1);
+        // Another relay can't even join a full LM.
+        var other = await rig.Relay(net + "2", lm: "casual", id: "home-b", waitJoin: false);
+        Assert.Contains("full", other.LastJoinError);
+    }
+
+    [Fact]
+    public async Task TokenRestriction_LimitsListAndJoin()
+    {
+        var net = NextIp();
+        var only = new HashSet<string> { "casual" };
+        await using var rig = Start(Catalog(), id => id == "home-a" ? only : null);
+        var list = await RelayNode.ListLmsAsync("127.0.0.1", rig.Hub.Port, "home-a", TokBytes, CancellationToken.None);
+        Assert.Equal(new[] { "casual" }, list.Select(l => l.Id));
+        var denied = await rig.Relay(net + "1", lm: "main", waitJoin: false);
+        Assert.Contains("may not join 'main'", denied.LastJoinError);
+        var defaulted = await rig.Relay(net + "2", waitJoin: false); // default "main" isn't allowed either
+        Assert.Null(defaulted.JoinedLm);
+        var ok = await rig.Relay(net + "3", lm: "casual");
+        Assert.Equal("casual", ok.JoinedLm);
+    }
+
+    [Fact]
+    public async Task TwoRelays_SharedLm_StateFansOutAcrossRelays_WithReceiversLmId()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog(LmSharing.SharedExperimental));
+        var ra = await rig.Relay(net + "2", lm: "casual", id: "home-a");
+        var rb = await rig.Relay(net + "3", lm: "casual", id: "home-b");
+        await using var a = await Cab(ra, net + "2", net + "21", 3);
+        await using var b = await Cab(rb, net + "3", net + "31", 5);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 2));
+
+        await a.SendAsync(2, State(6)); // card session: the relayed id 4 names the LM
+        var got = await b.WaitFor(2);
+        Assert.True(got.Count >= 2, rig.All());
+        var relayed = got[1].M;
+        Assert.Equal((4, 0), RelayEndToEndTests.Id(relayed));
+        Assert.Equal(LmIdOf(net + "3"), BinaryPrimitives.ReadUInt32LittleEndian(relayed.Payload.AsSpan(36))); // b's own LM, not a's
+
+        var list = await RelayNode.ListLmsAsync("127.0.0.1", rig.Hub.Port, "x", TokBytes, CancellationToken.None);
+        var seats = list.Single(l => l.Id == "casual").Seats!;
+        Assert.Equal(new[] { (3, "home-a"), (5, "home-b") }, seats.Select(s => (s.Seat!.Value, s.Relay)));
+    }
+
+    [Fact]
+    public async Task TwoRelays_IsolatedLm_NoFanOutAcrossRelays()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog());
+        var ra = await rig.Relay(net + "2", lm: "casual", id: "home-a");
+        var rb = await rig.Relay(net + "3", lm: "casual", id: "home-b");
+        await using var a = await Cab(ra, net + "2", net + "21", 3);
+        await using var b = await Cab(rb, net + "3", net + "31", 3); // same seat number in another home: fine when isolated
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 2));
+        await a.SendAsync(2, State(6));
+        Assert.Single(await b.WaitFor(2, 800));
+    }
+
+    [Fact]
+    public async Task SharedLm_SeatCollision_NewcomerRefused_ExistingKeepsSeat()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog(LmSharing.SharedExperimental));
+        var ra = await rig.Relay(net + "2", lm: "casual", id: "home-a");
+        var rb = await rig.Relay(net + "3", lm: "casual", id: "home-b");
+        await using var a = await Cab(ra, net + "2", net + "21", 4);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1));
+        await using var b = await Cab(rb, net + "3", net + "31", 4); // answered locally by its relay
+        Assert.True(await Until(() => rig.Logged("seat 4 on shared LM 'casual' is already used by a cab on 'home-a'")), rig.All());
+        Assert.Equal(1, rig.Hub.CabsOn("casual"));
+        var list = await RelayNode.ListLmsAsync("127.0.0.1", rig.Hub.Port, "x", TokBytes, CancellationToken.None);
+        Assert.Equal("home-a", list.Single(l => l.Id == "casual").Seats!.Single().Relay);
+        await a.SendAsync(2, State(2));
+        Assert.True((await a.WaitFor(3)).Count >= 3, "existing cab still served by the hub");
+    }
+
+    [Fact]
+    public async Task SharedLm_SeatCollision_ReplacePolicy_NewcomerTakesSeat()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog(LmSharing.SharedExperimental, conflict: SeatConflictPolicy.Replace));
+        var ra = await rig.Relay(net + "2", lm: "casual", id: "home-a");
+        var rb = await rig.Relay(net + "3", lm: "casual", id: "home-b");
+        await using var a = await Cab(ra, net + "2", net + "21", 4);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1));
+        await using var b = await Cab(rb, net + "3", net + "31", 4);
+        Assert.True(await Until(() => rig.Logged("seat 4 taken over by relay 'home-b'")), rig.All());
+        var list = await RelayNode.ListLmsAsync("127.0.0.1", rig.Hub.Port, "x", TokBytes, CancellationToken.None);
+        Assert.Equal("home-b", list.Single(l => l.Id == "casual").Seats!.Single().Relay);
+        Assert.True(await Until(() => rig.Logged("no seat (seat 4 was taken over")), rig.All()); // a's relay now answers a locally
+    }
+
+    [Fact]
+    public async Task SameLan_SeatCollision_SecondCabIgnored_FirstStaysUp()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog());
+        var r = await rig.Relay(net + "1");
+        await using var first = await Cab(r, net + "1", net + "11", 6);
+        await using var second = new SimCab(new IPEndPoint(IPAddress.Parse(net + "1"), r.SessionPort), new IPEndPoint(IPAddress.Parse(net + "12"), 48006));
+        await second.ConnectAsync(expectAccept: false, timeoutMs: 600); // never accepted: seat 6 is taken
+        Assert.True(rig.Logged("seat 6 is already used by the cab at " + net + "11"), rig.All());
+        Assert.Equal(6, r.TakenSeats.Single().Seat);
+        await first.SendAsync(2, State(2));
+        Assert.True((await first.WaitFor(3)).Count >= 3, "first cab still served");
+        Assert.Equal(1, rig.Hub.CabsOn("main"));
+    }
+
+    [Fact]
+    public async Task SameLan_SeatCollision_ReplacePolicy_SecondCabTakesOver()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog());
+        var r = await rig.Relay(net + "1", seat: SeatConflictPolicy.Replace);
+        await using var first = await Cab(r, net + "1", net + "11", 7);
+        await using var second = await Cab(r, net + "1", net + "12", 7);
+        Assert.True(rig.Logged("seat 7 taken over by the cab at " + net + "12"), rig.All());
+        Assert.Equal(IPAddress.Parse(net + "12"), r.TakenSeats.Single().Cab.Address);
+        Assert.True(await Until(() => rig.Hub.CabsOn("main") == 1));
+    }
+}

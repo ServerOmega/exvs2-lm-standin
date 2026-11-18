@@ -92,7 +92,7 @@ public class ConsoleTests
         Assert.Equal("idle", EventText.StatusName(2));
         Assert.Equal("online / searching", EventText.StatusName(10));
         Assert.Equal("state 42", EventText.StatusName(42));
-        Assert.Equal(3, EventText.Seat(new IPEndPoint(IPAddress.Loopback, 48004)));
+        Assert.Equal(4, EventText.Seat(new IPEndPoint(IPAddress.Loopback, 48004))); // seat N = port 48000 + N
         Assert.Null(EventText.Seat(new IPEndPoint(IPAddress.Loopback, 50000)));
     }
 

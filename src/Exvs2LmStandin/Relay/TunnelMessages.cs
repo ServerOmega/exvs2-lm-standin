@@ -11,6 +11,11 @@ public enum TunnelType : byte
     App = 4,       // both: one reliable LM message for a cab (kind + payload)
     Ping = 5,      // both: keepalive / RTT probe (u64 sender time, ms)
     Pong = 6,
+    List = 7,        // relay -> hub: which LMs can I join? (no body)
+    ListReply = 8,   // hub -> relay: JSON array of LmListing
+    Join = 9,        // relay -> hub: JSON JoinRequest (lm id, optional join code)
+    JoinResult = 10, // hub -> relay: JSON JoinResult
+    CabRefused = 11, // hub -> relay: this cab gets no seat on the LM (UTF-8 reason); answer it locally
 }
 
 /// <summary>One message inside the encrypted tunnel. Encoding: type u8, key u16, then per type.</summary>
@@ -24,6 +29,10 @@ public sealed record TunnelMessage(TunnelType Type, ushort Key = 0, IPAddress? A
     public static TunnelMessage App(ushort key, byte kind, byte[] payload) => new(TunnelType.App, key, Kind: kind, Payload: payload);
     public static TunnelMessage Ping(long t) => new(TunnelType.Ping, Time: t);
     public static TunnelMessage Pong(long t) => new(TunnelType.Pong, Time: t);
+    public static TunnelMessage Data(TunnelType type, byte[] body, ushort key = 0) => new(type, key, Payload: body);
+
+    /// <summary>Types that carry a length-prefixed body (App layout).</summary>
+    public static bool HasBody(TunnelType t) => t is TunnelType.App or TunnelType.List or TunnelType.ListReply or TunnelType.Join or TunnelType.JoinResult or TunnelType.CabRefused;
 
     public byte[] Encode()
     {
@@ -44,7 +53,7 @@ public sealed record TunnelMessage(TunnelType Type, ushort Key = 0, IPAddress? A
                 b[0] = (byte)Type; BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(1), Key);
                 return b;
             }
-            case TunnelType.App:
+            case var t when HasBody(t):
             {
                 var p = Payload ?? Array.Empty<byte>();
                 var b = new byte[8 + p.Length];
@@ -81,7 +90,7 @@ public sealed record TunnelMessage(TunnelType Type, ushort Key = 0, IPAddress? A
                 if (b.Length != 3) return false;
                 m = new TunnelMessage(type, key);
                 return true;
-            case TunnelType.App:
+            case var t when HasBody(t):
             {
                 if (b.Length < 8) return false;
                 var len = BinaryPrimitives.ReadInt32LittleEndian(b.Slice(4));

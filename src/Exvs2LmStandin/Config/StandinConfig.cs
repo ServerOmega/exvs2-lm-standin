@@ -36,6 +36,8 @@ public sealed class StandinConfig
     public string? LmSerialFile { get; set; }
     /// <summary>Cab IPv4s to serve. Empty = every cab.</summary>
     public List<string> AllowCabs { get; set; } = new();
+    /// <summary>Second cab on a seat that a live cab holds: "keep" (ignore the newcomer, default) or "replace".</summary>
+    public string SeatConflict { get; set; } = "keep";
     /// <summary>Log folder. Null/empty = the exe's folder.</summary>
     public string? LogDir { get; set; }
     public string LogLevel { get; set; } = "info";
@@ -128,6 +130,7 @@ public sealed class StandinConfig
         else if (SessionPort >= DiscoveryPort && SessionPort < DiscoveryPort + Math.Clamp(Seats, 1, MaxSeats))
             e.Add($"sessionPort: {SessionPort} overlaps the discovery ports {DiscoveryPort}-{DiscoveryPort + Seats - 1}");
         if (AnnounceIntervalMs < 0 || AnnounceIntervalMs > 600_000) e.Add($"announceIntervalMs: {AnnounceIntervalMs} must be 0 (off) to 600000");
+        if (SeatConflict is not ("keep" or "replace")) e.Add($"seatConflict: '{SeatConflict}' must be \"keep\" or \"replace\"");
         if (SessionMode is not ("respond" or "off")) e.Add($"sessionMode: '{SessionMode}' must be \"respond\" or \"off\"");
         foreach (var cab in AllowCabs)
             if (!IsIPv4(cab)) e.Add($"allowCabs: '{cab}' is not an IPv4 address");
@@ -160,6 +163,7 @@ public sealed class StandinConfig
         yield return $"sessionMode   : {SessionMode}{(Respond ? "" : " (--no-respond)")}";
         yield return $"lmSerialFile  : {serial}";
         yield return $"allowCabs     : {(AllowCabs.Count == 0 ? "any" : string.Join(", ", AllowCabs))}";
+        yield return $"seatConflict  : {SeatConflict} ({(SeatConflict == "replace" ? "a second cab on a taken seat takes it over" : "a second cab on a taken seat is ignored")})";
         yield return $"log           : {logPath}";
         yield return $"logLevel      : {LogLevel}, rawPackets {(RawPackets ? "on" : "off")}, rotate at {LogMaxSizeMb} MB, keep {LogMaxFiles} files";
         yield return $"mode          : {(Headless ? "headless (no command prompt)" : "interactive")}, colours {(ConsoleColors ? "on" : "off")}, details {(Verbose ? "on" : "off")}";
@@ -188,6 +192,7 @@ public sealed class StandinConfig
         if (!string.Equals(now.LogLevel, next.LogLevel, StringComparison.OrdinalIgnoreCase)) r.Add($"logLevel={next.LogLevel}");
         if (now.RawPackets != next.RawPackets) r.Add($"rawPackets={(next.RawPackets ? "on" : "off")}");
         if (!now.AllowCabs.SequenceEqual(next.AllowCabs)) r.Add($"allowCabs={(next.AllowCabs.Count == 0 ? "any" : string.Join(",", next.AllowCabs))}");
+        if (now.SeatConflict != next.SeatConflict) r.Add($"seatConflict={next.SeatConflict}");
         if (now.AnnounceIntervalMs != next.AnnounceIntervalMs) r.Add($"announceIntervalMs={next.AnnounceIntervalMs}");
         if (now.LogMaxSizeMb != next.LogMaxSizeMb) r.Add($"logMaxSizeMb={next.LogMaxSizeMb}");
         if (now.LogMaxFiles != next.LogMaxFiles) r.Add($"logMaxFiles={next.LogMaxFiles}");

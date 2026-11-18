@@ -20,16 +20,27 @@ static class RelayCli
 
           Exvs2LmStandin.Host hub --token-file FILE [options]
               --listen IP:PORT       TCP address for relays (default 0.0.0.0:48100)
-              --relays-file FILE     one "relayId token" per line, instead of one shared --token-file
+              --lms-file FILE        named LMs (JSON, see docs/RELAY.md); default one public LM "main"
+              --relays-file FILE     one "relayId token [lm1,lm2]" per line, instead of one shared --token-file
+                                     (the optional list limits which LMs that relay may list and join)
               --max-relays N         default 64
               --lm-serial-file FILE  LM serial to send (never logged)
 
           Exvs2LmStandin.Host relay --hub HOST[:PORT] --token-file FILE [options]
               --listen IP|auto       LAN IP the cabs use as the LM (default auto)
-              --relay-id NAME        this relay's name at the hub (default: the PC name)
+              --lm ID                named LM to join (default: the hub's default LM)
+              --lm-code-file FILE    join code for a private LM (never printed)
+              --relay-id NAME        this relay's name at the hub (default: the PC name); shown as
+                                     the "home" next to taken seats, so pick a name you don't mind others seeing
               --seats N              1-16 (default 16)
+              --seat-conflict keep|replace   second cab on a taken seat: ignore it (default) or take over
               --no-fallback          don't answer cabs locally while the hub is unreachable
               --remote-clock         send clock sync to the hub too (default: answered here)
+
+          Exvs2LmStandin.Host relay list-lms --hub HOST[:PORT] --token-file FILE [--relay-id NAME]
+              The LM browser: public LMs with cabs, free seats and taken seat numbers.
+          Exvs2LmStandin.Host relay seats --hub HOST[:PORT] --token-file FILE [--lm ID] [--lm-code-file FILE]
+              Seat map of one LM (default: the hub's default): which seats are taken, by which home, since when.
 
           Both:
               --inject-rtt-ms N      TEST: add N ms of round-trip time to the tunnel
@@ -50,6 +61,8 @@ static class RelayCli
             {
                 "relay-token" => WriteToken(args),
                 "hub" => await RunHub(args),
+                _ when args.Length > 1 && args[1] == "list-lms" => await ListLms(args, seatsOnly: false),
+                _ when args.Length > 1 && args[1] == "seats" => await ListLms(args, seatsOnly: true),
                 _ => await RunRelay(args),
             };
         }
@@ -96,21 +109,40 @@ static class RelayCli
         return TunnelCrypto.TokenBytes(t);
     }
 
-    static Func<string, byte[]?> HubTokens(string[] a)
+    static (Func<string, byte[]?> Tokens, Func<string, IReadOnlySet<string>?> Allowed) HubTokens(string[] a)
     {
         var relays = Opt(a, "--relays-file");
-        if (relays is null) { var shared = ReadToken(a); return _ => shared; }
-        var map = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        foreach (var raw in File.ReadAllLines(relays))
+        if (relays is null) { var shared = ReadToken(a); return (_ => shared, _ => null); }
+        var (tokens, allowed) = RelaysFile.Parse(File.ReadAllLines(relays), relays);
+        return (id => tokens.TryGetValue(id, out var t) ? t : null, id => allowed.TryGetValue(id, out var l) ? l : null);
+    }
+
+    static string? ReadCode(string[] a)
+    {
+        var f = Opt(a, "--lm-code-file");
+        if (f is null) return null;
+        var code = File.ReadAllText(f).Trim();
+        if (code.Length == 0) throw new ArgumentException("--lm-code-file is empty");
+        return code;
+    }
+
+    static async Task<int> ListLms(string[] a, bool seatsOnly)
+    {
+        var hubText = Opt(a, "--hub") ?? throw new ArgumentException("--hub HOST[:PORT] is required");
+        var (host, port) = SplitHostPort(hubText);
+        var token = ReadToken(a);
+        var relayId = Opt(a, "--relay-id") ?? Environment.MachineName;
+        var lm = Opt(a, "--lm");
+        using var cts = new CancellationTokenSource(15_000);
+        List<LmListing> list;
+        try { list = await RelayNode.ListLmsAsync(host, port, relayId, token, cts.Token, seatsOnly ? new JoinRequest(lm ?? "", ReadCode(a)) : null); }
+        catch (Exception ex) when (ex is TunnelAuthException or System.Net.Sockets.SocketException or OperationCanceledException or IOException)
         {
-            var line = raw.Trim();
-            if (line.Length == 0 || line.StartsWith('#')) continue;
-            var parts = line.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length != 2) throw new ArgumentException($"{relays}: each line needs \"relayId token\"");
-            map[parts[0]] = TunnelCrypto.TokenBytes(parts[1]);
+            Console.Error.WriteLine($"Can't reach the hub {host}:{port}: {(ex is OperationCanceledException ? "timed out" : ex.Message)}");
+            return 1;
         }
-        if (map.Count == 0) throw new ArgumentException($"{relays} has no relays");
-        return id => map.TryGetValue(id, out var t) ? t : null;
+        foreach (var line in seatsOnly ? LmBrowser.SeatMap(list, lm) : LmBrowser.Table(list)) Console.WriteLine(line);
+        return 0;
     }
 
     static (StandinLog Log, Action<string> Info, Action<string> Warn, Action<string> Debug) Logging(string[] a, string family)
@@ -139,7 +171,9 @@ static class RelayCli
         var listenText = Opt(a, "--listen") ?? $"0.0.0.0:{RelayDefaults.HubPort}";
         if (!IPEndPoint.TryParse(listenText, out var listen)) throw new ArgumentException($"--listen '{listenText}' is not IP:PORT");
         if (listen.Port == 0) listen.Port = RelayDefaults.HubPort;
-        var tokens = HubTokens(a);
+        var (tokens, allowedLms) = HubTokens(a);
+        var lmsFile = Opt(a, "--lms-file");
+        var catalog = lmsFile is null ? LmCatalog.Single() : LmCatalog.Load(lmsFile);
         var serialFile = Opt(a, "--lm-serial-file");
         var serial = serialFile is not null && File.Exists(serialFile) ? File.ReadAllText(serialFile).Trim() : null;
         var (log, info, warn, debug) = Logging(a, "hub-");
@@ -147,6 +181,8 @@ static class RelayCli
         {
             Listen = listen,
             TokenFor = tokens,
+            AllowedLmsFor = allowedLms,
+            Catalog = catalog,
             MaxRelays = IntOpt(a, "--max-relays", 64, 1, 4096),
             InjectRttMs = IntOpt(a, "--inject-rtt-ms", 0, 0, 5000),
             InjectJitterMs = IntOpt(a, "--inject-jitter-ms", 0, 0, 5000),
@@ -156,6 +192,8 @@ static class RelayCli
         });
         hub.Start();
         info($"EXVS2 LM relay hub (EXPERIMENTAL) listening on TCP {listen.Address}:{hub.Port}. Stop with Ctrl+C.");
+        foreach (var d in catalog.Lms)
+            info($"  LM '{d.Id}' ({d.Name}): {(d.Public ? "public" : "private, join code")}, up to {d.MaxCabs} cabs{(d.Sharing == LmSharing.SharedExperimental ? ", SHARED (experimental)" : "")}{(d.Id == catalog.DefaultId ? ", default" : "")}");
         if (a.Contains("--inject-rtt-ms")) warn($"TEST: adding {IntOpt(a, "--inject-rtt-ms", 0, 0, 5000)} ms round trip");
         await WaitForStop();
         info("hub stopped");
@@ -197,6 +235,9 @@ static class RelayCli
             RelayId = Opt(a, "--relay-id") ?? Environment.MachineName,
             Token = token,
             Seats = IntOpt(a, "--seats", 16, 1, 16),
+            Lm = Opt(a, "--lm"),
+            LmCode = ReadCode(a),
+            SeatConflict = Exvs2LmStandin.Session.SeatGuard.Parse(Opt(a, "--seat-conflict")),
             LocalFallback = !a.Contains("--no-fallback"),
             LocalClock = !a.Contains("--remote-clock"),
             InjectRttMs = inject,
@@ -211,7 +252,7 @@ static class RelayCli
             Console.Error.WriteLine($"Can't start: {lan} ports 48000/49000 not available ({ex.SocketErrorCode}). Is a stand-in or real LM running on this PC?");
             return 2;
         }
-        info($"EXVS2 LM relay (EXPERIMENTAL) ready on {lan}, hub {host}:{port}. Start your game now. Stop with Ctrl+C.");
+        info($"EXVS2 LM relay (EXPERIMENTAL) ready on {lan}, hub {host}:{port}, LM {(Opt(a, "--lm") is { } l ? $"'{l}'" : "(hub default)")}. Start your game now. Stop with Ctrl+C.");
         if (inject > 0) warn($"TEST: adding {inject} ms round trip to the hub");
         await WaitForStop();
         info("relay stopped");

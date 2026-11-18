@@ -268,13 +268,13 @@ public class DelayLineTests
 }
 
 /// <summary>Relay + hub on loopback with a simulated cab replaying the cab side of the real-LM fresh boot.</summary>
-public class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper output)
+public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private const string TokenText = "e2e-test-token-0123456789";
     private static readonly IPAddress RelayLan = IPAddress.Parse("127.0.0.2"); // what the cabs see as the LM
-    private sealed record Ev(string Dir, int Seq, int Kind, byte[] Bytes);
+    internal sealed record Ev(string Dir, int Seq, int Kind, byte[] Bytes);
 
-    private static List<Ev> Fixture()
+    internal static List<Ev> Fixture()
     {
         var dir = AppContext.BaseDirectory;
         string? path = null;
@@ -291,9 +291,9 @@ public class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper output)
     }
 
     /// <summary>A cab: connects, keeps the 60 Hz link up, sends reliable messages, collects the LM's.</summary>
-    private sealed class SimCab : IAsyncDisposable
+    internal sealed class SimCab : IAsyncDisposable
     {
-        private readonly UdpClient _udp = new(new IPEndPoint(IPAddress.Loopback, 0));
+        private readonly UdpClient _udp;
         private readonly IPEndPoint _lm;
         private readonly CabLink _rx;  // reuses the link engine as the cab's receiver (dedup, reassembly, ack state)
         private readonly CancellationTokenSource _cts = new();
@@ -304,10 +304,16 @@ public class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper output)
         private Task? _rxLoop, _txLoop;
         public byte[]? Accept;
 
-        public SimCab(IPEndPoint lm) { _lm = lm; _rx = new CabLink(lm); }
+        public SimCab(IPEndPoint lm, IPEndPoint? local = null)
+        {
+            _lm = lm; _rx = new CabLink(lm);
+            _udp = new UdpClient(AddressFamily.InterNetwork);
+            _udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, false);
+            _udp.Client.Bind(local ?? new IPEndPoint(IPAddress.Loopback, 0));
+        }
         public long Now => _sw.ElapsedMilliseconds;
 
-        public async Task ConnectAsync()
+        public async Task ConnectAsync(bool expectAccept = true, int timeoutMs = 3000)
         {
             _rxLoop = Task.Run(async () =>
             {
@@ -324,8 +330,9 @@ public class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper output)
                     }
                 }
             });
-            var deadline = Now + 3000;
+            var deadline = Now + timeoutMs;
             while (Accept is null && Now < deadline) { await _udp.SendAsync(LinkFrames.EncodeConnect(), _lm); await Task.Delay(16); }
+            if (!expectAccept) { Assert.Null(Accept); return; }
             Assert.NotNull(Accept);
             _txLoop = Task.Run(async () =>
             {
@@ -362,7 +369,7 @@ public class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper output)
         }
     }
 
-    private static (int Id, int Flag) Id(CabMessage m) =>
+    internal static (int Id, int Flag) Id(CabMessage m) =>
         m.Payload.Length >= 8 ? (BinaryPrimitives.ReadUInt16LittleEndian(m.Payload.AsSpan(4)), BinaryPrimitives.ReadUInt16LittleEndian(m.Payload.AsSpan(6))) : (-1, -1);
 
     private static async Task<(HubServer Hub, RelayNode Relay, List<string> Log)> Start(int injectRtt, string? relayToken = null, bool fallback = true, int? hubPort = null)
