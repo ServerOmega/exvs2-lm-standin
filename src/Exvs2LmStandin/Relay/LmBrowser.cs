@@ -41,5 +41,12 @@ public static class LmBrowser
         if (!l.Shared) yield return "  (isolated LM: the same seat number in two different homes is fine)";
     }
 
+    /// <summary>`--json` output for the launcher's seat map: one line, versioned. The listing never holds codes or IPs.</summary>
+    public static string Json(IReadOnlyList<LmListing> list, string relayId) =>
+        System.Text.Json.JsonSerializer.Serialize(new { v = 1, ok = true, relayId = TunnelConnection.Safe(relayId), lms = list });
+
+    public static string JsonError(string error, string message) =>
+        System.Text.Json.JsonSerializer.Serialize(new { v = 1, ok = false, error, message });
+
     static string Cut(string s, int n) => s.Length <= n ? s : s[..(n - 1)] + "~";
 }
