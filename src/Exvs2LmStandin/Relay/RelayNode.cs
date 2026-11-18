@@ -43,6 +43,10 @@ public sealed class RelayOptions
     /// <summary>Second cab on a seat a live cab holds (on this LAN): keep the first (default) or let the newcomer take over.</summary>
     public Exvs2LmStandin.Session.SeatConflictPolicy SeatConflict { get; init; } = Exvs2LmStandin.Session.SeatConflictPolicy.Keep;
     public CabAllowList AllowedCabs { get; init; } = new();
+    /// <summary>Web seat change: allowed (default off) and which testmode_pcb.json. The relay always answers status.</summary>
+    public Exvs2LmStandin.Seat.SeatChangeOptions SeatChange { get; init; } = new();
+    /// <summary>Test aid: replaces the "is the cab running" check.</summary>
+    public Exvs2LmStandin.Seat.ICabRunningCheck? CabRunningCheck { get; init; }
     public Action<string> Info { get; init; } = _ => { };
     public Action<string> Warn { get; init; } = _ => { };
     public Action<string> Debug { get; init; } = _ => { };
@@ -129,6 +133,20 @@ public sealed class RelayNode : IAsyncDisposable
         _o = options;
         _discovery = new DiscoveryService(options.LanIp, options.DiscoveryPort, 48000, options.Group) { AllowedCabs = options.AllowedCabs };
         _seats = new Exvs2LmStandin.Session.SeatGuard(options.SeatConflict);
+        SeatChanger = new Exvs2LmStandin.Seat.SeatChanger(options.SeatChange,
+            options.CabRunningCheck ?? new Exvs2LmStandin.Seat.DefaultCabRunningCheck(LiveLinksOnSeat));
+    }
+
+    /// <summary>The web seat change handler (setting, file, cab-running check).</summary>
+    public Exvs2LmStandin.Seat.SeatChanger SeatChanger { get; }
+    /// <summary>The hub said it takes seat reports (JoinResult.seatControl).</summary>
+    public bool HubSeatControl { get; private set; }
+
+    private IReadOnlyList<IPAddress> LiveLinksOnSeat(int seat)
+    {
+        lock (_lock)
+            return _cabs.Values.Where(c => c.Link.IsEstablished && Exvs2LmStandin.Session.SeatGuard.SeatOf(c.Link.Peer) == seat)
+                .Select(c => c.Link.Peer.Address.IsIPv4MappedToIPv6 ? c.Link.Peer.Address.MapToIPv4() : c.Link.Peer.Address).ToList();
     }
 
     /// <summary>Seats taken on this LAN right now (1-16), with the cab holding each.</summary>
@@ -447,6 +465,7 @@ public sealed class RelayNode : IAsyncDisposable
                     var joined = await JoinAsync(conn, _o.Lm, _o.LmCode, c.Token);
                     if (!joined.Ok) throw new LmJoinException(TunnelConnection.Safe(joined.Error ?? "refused", 240));
                     JoinedLm = joined.Lm;
+                    HubSeatControl = joined.SeatControl;
                     JoinedLmName = joined.Name;
                     LastJoinError = null;
                     if (joined.Group is uint g) _discovery.FallbackGroup = g;
@@ -606,6 +625,25 @@ public sealed class RelayNode : IAsyncDisposable
                 foreach (var d in sends) await SendUdp(d, cab.Link.Peer);
                 break;
             }
+            case TunnelType.SeatCommand:
+            {
+                var cmd = LmJson.Decode<Exvs2LmStandin.Seat.SeatCommand>(m.Payload);
+                if (cmd is null || !HubSeatControl) break;
+                // File and process checks: off the hub-message line so cab traffic isn't held up.
+                _ = Task.Run(() =>
+                {
+                    Exvs2LmStandin.Seat.SeatReport rep;
+                    try { rep = SeatChanger.Handle(cmd); }
+                    catch (Exception ex) { rep = new(cmd.Id, Exvs2LmStandin.Seat.SeatStatus.WriteFailed, ex.GetType().Name, _o.SeatChange.AllowSeatChange, false, null, false); }
+                    if (cmd.Op == "set")
+                    {
+                        if (rep.Status == Exvs2LmStandin.Seat.SeatStatus.Ok) _o.Info($"web seat change: {rep.Message} (next cab boot takes seat {cmd.Seat})");
+                        else _o.Warn($"web seat change to seat {cmd.Seat} refused: {rep.Status}{(rep.Message is null ? "" : $" ({rep.Message})")}");
+                    }
+                    SendToHub(TunnelMessage.Data(TunnelType.SeatReport, LmJson.Encode(rep)));
+                });
+                break;
+            }
             case TunnelType.App:
             {
                 RelayCab? cab;
@@ -631,7 +669,7 @@ public sealed class RelayNode : IAsyncDisposable
     /// <summary>Waits for the hub's answer to a JOIN (other messages before it are ignored).</summary>
     private static async Task<JoinResult> JoinAsync(TunnelConnection conn, string? lm, string? code, CancellationToken ct)
     {
-        await conn.SendAsync(TunnelMessage.Data(TunnelType.Join, LmJson.Encode(new JoinRequest(lm, code))), ct);
+        await conn.SendAsync(TunnelMessage.Data(TunnelType.Join, LmJson.Encode(new JoinRequest(lm, code, "seat1"))), ct);
         while (true)
         {
             var m = await conn.ReceiveAsync(ct) ?? throw new TunnelAuthException("hub closed the connection");
@@ -652,6 +690,21 @@ public sealed class RelayNode : IAsyncDisposable
             var m = await conn.ReceiveAsync(ct) ?? throw new TunnelAuthException("hub closed the connection");
             if (m.Type != TunnelType.ListReply) continue;
             return LmJson.Decode<List<LmListing>>(m.Payload) ?? new();
+        }
+    }
+
+    /// <summary>The card server's seat-control client: one short connection as <see cref="HubServer.ControlId"/> with the control token.</summary>
+    public static async Task<SeatControlResult> SeatControlAsync(string host, int port, byte[] controlToken, SeatControlRequest req, CancellationToken ct)
+    {
+        using var tcp = new TcpClient { NoDelay = true };
+        await tcp.ConnectAsync(host, port, ct);
+        await using var conn = await TunnelConnection.ConnectAsClientAsync(tcp.GetStream(), HubServer.ControlId, controlToken, ct);
+        await conn.SendAsync(TunnelMessage.Data(TunnelType.SeatControl, LmJson.Encode(req)), ct);
+        while (true)
+        {
+            var m = await conn.ReceiveAsync(ct) ?? throw new TunnelAuthException("hub closed the connection");
+            if (m.Type != TunnelType.SeatControlResult) continue;
+            return LmJson.Decode<SeatControlResult>(m.Payload) ?? new SeatControlResult(false, "Error", "unreadable answer from the hub");
         }
     }
 

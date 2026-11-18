@@ -27,6 +27,9 @@ static class RelayCli
               --seat-state-file FILE who sits where, kept across hub restarts so playing cabs get their seats
                                      back first (default hub-seats.json in the working folder; "none" = off)
               --lm-serial-file FILE  LM serial to send (never logged)
+              --control-token-file FILE  turns on web seat changes: the card server connects with this token
+                                     (make it with relay-token; it must differ from the relay token)
+              --seat-hold-s N        after a web seat change, keep that seat for the relay N s (default 120)
 
           Exvs2LmStandin.Host relay --hub HOST[:PORT] --token-file FILE [options]
               --listen IP|auto       LAN IP the cabs use as the LM (default auto)
@@ -38,6 +41,12 @@ static class RelayCli
               --seat-conflict keep|replace   second cab on a taken seat: ignore it (default) or take over
               --no-fallback          don't answer cabs locally while the hub is unreachable
               --remote-clock         send clock sync to the hub too (default: answered here)
+              --allow-seat-change    let the web UI (through the hub) change this cab's terminal number;
+                                     off by default. Only the terminal number, only while the cab is closed,
+                                     backup first (testmode_pcb.json.bak-seat-*)
+              --no-seat-change       force it off (overrides the config file)
+              --pcb-config PATH      the cab's 29\testmode_pcb.json, or its game folder
+              --relay-config FILE    JSON {"allowSeatChange":true,"pcbConfigPath":"..."}; flags win
 
           Exvs2LmStandin.Host relay list-lms --hub HOST[:PORT] --token-file FILE [--relay-id NAME] [--json]
               The LM browser: public LMs with cabs, free seats and taken seat numbers.
@@ -45,6 +54,11 @@ static class RelayCli
               Seat map of one LM (default: the hub's default): which seats are taken, by which home, since when.
               --json prints one JSON line (for the launcher): {"v":1,"ok":true,"relayId":..,"lms":[..]}
               or {"v":1,"ok":false,"error":"auth|timeout|unreachable","message":..}. Never contains codes or IPs.
+
+          Exvs2LmStandin.Host relay seat-control --hub HOST[:PORT] --control-token-file FILE --target RELAY
+                                 (--status | --lm ID --set SEAT) [--json]
+              For the card server: ask RELAY (by its --relay-id) for its cab's seat, or set it. --json prints one
+              line {"v":1,"ok":..,"status":..,"message":..,"cabSeat":..,..}. Never contains tokens, paths or IPs.
 
           Both:
               --inject-rtt-ms N      TEST: add N ms of round-trip time to the tunnel
@@ -67,6 +81,7 @@ static class RelayCli
                 "hub" => await RunHub(args),
                 _ when args.Length > 1 && args[1] == "list-lms" => await ListLms(args, seatsOnly: false),
                 _ when args.Length > 1 && args[1] == "seats" => await ListLms(args, seatsOnly: true),
+                _ when args.Length > 1 && args[1] == "seat-control" => await SeatControl(args),
                 _ => await RunRelay(args),
             };
         }
@@ -153,6 +168,57 @@ static class RelayCli
         return 0;
     }
 
+    static async Task<int> SeatControl(string[] a)
+    {
+        var hubText = Opt(a, "--hub") ?? throw new ArgumentException("--hub HOST[:PORT] is required");
+        var (host, port) = SplitHostPort(hubText);
+        var tf = Opt(a, "--control-token-file") ?? throw new ArgumentException("--control-token-file FILE is required");
+        var token = TunnelCrypto.TokenBytes(File.ReadAllText(tf));
+        var target = Opt(a, "--target") ?? throw new ArgumentException("--target RELAY is required");
+        var status = a.Contains("--status");
+        var setText = Opt(a, "--set");
+        if (status == (setText is not null)) throw new ArgumentException("give exactly one of --status or --set SEAT");
+        int? seat = null;
+        if (setText is not null) { if (!int.TryParse(setText, out var n) || n is < 1 or > 16) throw new ArgumentException("--set must be 1-16"); seat = n; }
+        var lm = Opt(a, "--lm");
+        if (!status && lm is null) throw new ArgumentException("--set needs --lm ID (the LM the web showed)");
+        var json = a.Contains("--json");
+        using var cts = new CancellationTokenSource(15_000);
+        SeatControlResult r;
+        try { r = await RelayNode.SeatControlAsync(host, port, token, new SeatControlRequest(status ? "status" : "set", target, lm, seat), cts.Token); }
+        catch (Exception ex) when (ex is TunnelAuthException or System.Net.Sockets.SocketException or OperationCanceledException or IOException)
+        {
+            var why = ex is OperationCanceledException ? "timed out" : ex.Message;
+            if (json) Console.WriteLine(LmBrowser.JsonError(ex is TunnelAuthException ? "auth" : ex is OperationCanceledException ? "timeout" : "unreachable", why));
+            else Console.Error.WriteLine($"Can't reach the hub {host}:{port}: {why}");
+            return 1;
+        }
+        if (json)
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                v = 1, ok = r.Ok, status = r.Status, message = r.Message, relayLm = r.RelayLm, allow = r.Allow,
+                configured = r.Configured, cabSeat = r.CabSeat, cabRunning = r.CabRunning, holdSeconds = r.HoldSeconds,
+            }));
+        }
+        else Console.WriteLine($"{r.Status}: {r.Message}{(r.CabSeat is int cs ? $" (cab seat {cs})" : "")}");
+        return r.Ok ? 0 : 3;
+    }
+
+    /// <summary>Relay seat-change settings: --relay-config JSON, then --allow-seat-change / --no-seat-change / --pcb-config.</summary>
+    internal static Exvs2LmStandin.Seat.SeatChangeOptions SeatOptions(string[] a)
+    {
+        string? json = null;
+        if (Opt(a, "--relay-config") is { } cf)
+        {
+            if (!File.Exists(cf)) throw new ArgumentException($"--relay-config {cf} not found");
+            json = File.ReadAllText(cf);
+        }
+        bool? allow = a.Contains("--no-seat-change") ? false : a.Contains("--allow-seat-change") ? true : null;
+        try { return Exvs2LmStandin.Seat.SeatChangeOptions.From(json, allow, Opt(a, "--pcb-config")); }
+        catch (System.Text.Json.JsonException) { throw new ArgumentException("--relay-config is not valid JSON"); }
+    }
+
     static (StandinLog Log, Action<string> Info, Action<string> Warn, Action<string> Debug) Logging(string[] a, string family)
     {
         var dir = Opt(a, "--log-dir") ?? AppContext.BaseDirectory;
@@ -180,6 +246,13 @@ static class RelayCli
         if (!IPEndPoint.TryParse(listenText, out var listen)) throw new ArgumentException($"--listen '{listenText}' is not IP:PORT");
         if (listen.Port == 0) listen.Port = RelayDefaults.HubPort;
         var (tokens, allowedLms) = HubTokens(a);
+        byte[]? controlToken = null;
+        if (Opt(a, "--control-token-file") is { } ctf)
+        {
+            controlToken = TunnelCrypto.TokenBytes(File.ReadAllText(ctf));
+            var probe = tokens(HubServer.ControlId + "-probe");
+            if (probe is not null && probe.AsSpan().SequenceEqual(controlToken)) throw new ArgumentException("--control-token-file must be a different token from the relay token (make one with relay-token)");
+        }
         var lmsFile = Opt(a, "--lms-file");
         var catalog = lmsFile is null ? LmCatalog.Single() : LmCatalog.Load(lmsFile);
         var serialFile = Opt(a, "--lm-serial-file");
@@ -195,6 +268,8 @@ static class RelayCli
             InjectRttMs = IntOpt(a, "--inject-rtt-ms", 0, 0, 5000),
             InjectJitterMs = IntOpt(a, "--inject-jitter-ms", 0, 0, 5000),
             Serial = serial,
+            ControlToken = controlToken,
+            SeatChangeHoldMs = IntOpt(a, "--seat-hold-s", 120, 0, 3600) * 1000,
             SeatStateFile = (Opt(a, "--seat-state-file") ?? "hub-seats.json") is var ssf && ssf.Equals("none", StringComparison.OrdinalIgnoreCase) ? null : Path.GetFullPath(ssf),
             Info = info,
             Debug = debug,
@@ -203,6 +278,7 @@ static class RelayCli
         info($"EXVS2 LM relay hub (EXPERIMENTAL) listening on TCP {listen.Address}:{hub.Port}. Stop with Ctrl+C.");
         foreach (var d in catalog.Lms)
             info($"  LM '{d.Id}' ({d.Name}): {(d.Public ? "public" : "private, join code")}, up to {d.MaxCabs} cabs{(d.Sharing == LmSharing.SharedExperimental ? ", SHARED (experimental)" : "")}{(d.Id == catalog.DefaultId ? ", default" : "")}");
+        info(controlToken is null ? "  web seat changes: off (no --control-token-file)" : $"  web seat changes: on (seat held {IntOpt(a, "--seat-hold-s", 120, 0, 3600)} s after a change)");
         if (a.Contains("--inject-rtt-ms")) warn($"TEST: adding {IntOpt(a, "--inject-rtt-ms", 0, 0, 5000)} ms round trip");
         await WaitForStop();
         info("hub stopped");
@@ -234,6 +310,7 @@ static class RelayCli
             return 2;
         }
         using var _lock = instanceLock;
+        var seatOpts = SeatOptions(a);
         var (log, info, warn, debug) = Logging(a, "relay-");
         var inject = IntOpt(a, "--inject-rtt-ms", 0, 0, 5000);
         await using var relay = new RelayNode(new RelayOptions
@@ -249,6 +326,7 @@ static class RelayCli
             SeatConflict = Exvs2LmStandin.Session.SeatGuard.Parse(Opt(a, "--seat-conflict")),
             LocalFallback = !a.Contains("--no-fallback"),
             LocalClock = !a.Contains("--remote-clock"),
+            SeatChange = seatOpts,
             InjectRttMs = inject,
             InjectJitterMs = IntOpt(a, "--inject-jitter-ms", 0, 0, 5000),
             Info = info,
@@ -263,10 +341,19 @@ static class RelayCli
         }
         info($"EXVS2 LM relay (EXPERIMENTAL) ready on {lan}, hub {host}:{port}, LM {(Opt(a, "--lm") is { } l ? $"'{l}'" : "(hub default)")}. Start your game now. Stop with Ctrl+C.");
         if (inject > 0) warn($"TEST: adding {inject} ms round trip to the hub");
+        info(SeatStatusLine(relay.SeatChanger));
         await WaitForStop();
         info("relay stopped");
         log.Dispose();
         return 0;
+    }
+
+    static string SeatStatusLine(Exvs2LmStandin.Seat.SeatChanger c)
+    {
+        if (!c.Options.AllowSeatChange) return "web seat change: off (--allow-seat-change to let the web UI set this cab's terminal number)";
+        if (c.PcbFile is null) return "web seat change: ON but no --pcb-config: requests will be refused (not configured)";
+        var st = c.Status();
+        return st.Configured ? $"web seat change: ON for {c.PcbFile} (cab is set to seat {st.CabSeat})" : $"web seat change: ON but {c.PcbFile}: {st.Message}";
     }
 
     static (string Host, int Port) SplitHostPort(string s)
