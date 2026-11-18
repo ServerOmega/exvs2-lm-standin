@@ -29,6 +29,13 @@ Linux version and a friendlier, game-style console.
 - Defaults: missing `listen` now means `auto` (was `127.0.0.1`); `logLevel` `info` (was `debug`)
   and `rawPackets` off (was on). Files that set them are unaffected.
 - Quitting from the prompt asks for confirmation.
+- **Relay 0.3.2-test: fixes from the VPS stress round.** After a hub restart (or a cab that booted
+  while the hub was away) the relay resyncs each cab's last hello, terminal, status and card, so
+  the hub knows a card is already in. A cab refused a seat asks again every 30 s and gets it when it
+  frees up (warned once per reason). `--lms-file` rejects unknown keys and accepts `"public": false`
+  (it used to be ignored, leaving the LM public). `relay-token --out` no longer writes a token to a
+  file named `--out`. The relay's seat warning shows local time. The hub logs list-only connections
+  as one line.
 - **Relay 0.3.1-test: named LMs and seats.** The hub can host several named LMs (`--lms-file`):
   public or private with a join code, max cabs, group, serial, and isolated or
   shared-experimental sharing. Relays pick one with `--lm` / `--lm-code-file`, and

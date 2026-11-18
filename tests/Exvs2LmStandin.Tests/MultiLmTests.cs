@@ -147,11 +147,51 @@ public class LmCatalogTests
     [InlineData("""{"lms":[{"id":"Bad Id"}]}""", "must be")]
     [InlineData("""{"lms":[]}""", "at least one")]
     [InlineData("""{"lms":[{"id":"a","sharing":"yes"}]}""", "sharing")]
+    [InlineData("""{"lms":[{"id":"a","privat":true,"joinCode":"x"}]}""", "privat")]
+    [InlineData("""{"lms":[{"id":"a","public":true,"visibility":"private","joinCode":"x"}]}""", "contradicts")]
+    [InlineData("""{"lms":[{"id":"a","public":false}]}""", "no join code")]
     public void Load_RejectsBadLists(string json, string why)
     {
         var p = Path.Combine(Directory.CreateTempSubdirectory("lmcat").FullName, "lms.json");
         File.WriteAllText(p, json);
         Assert.Contains(why, Assert.Throws<ArgumentException>(() => LmCatalog.Load(p)).Message);
+    }
+
+    [Fact]
+    public void Load_PublicFalse_MeansPrivate()
+    {
+        var p = Path.Combine(Directory.CreateTempSubdirectory("lmcat").FullName, "lms.json");
+        File.WriteAllText(p, """{"lms":[{"id":"a"},{"id":"b","public":false,"joinCode":"c0de-123"},{"id":"c","public":true}]}""");
+        var c = LmCatalog.Load(p);
+        Assert.True(c.Find("a")!.Public);
+        Assert.False(c.Find("b")!.Public);
+        Assert.True(c.Find("c")!.Public);
+    }
+
+    [Theory]
+    [InlineData("--out")]
+    [InlineData("-o")]
+    public void RelayToken_RefusesOptionAsFileName(string arg)
+    {
+        Assert.Throws<ArgumentException>(() => RelaysFile.TokenOutputPath(new[] { "relay-token", arg }));
+        Assert.Throws<ArgumentException>(() => RelaysFile.TokenOutputPath(new[] { "relay-token", "a.token", "extra" }));
+        Assert.Throws<ArgumentException>(() => RelaysFile.TokenOutputPath(new[] { "relay-token" }));
+        Assert.EndsWith("relay.token", RelaysFile.TokenOutputPath(new[] { "relay-token", "relay.token" }));
+    }
+
+    [Fact]
+    public void ResyncSlots_HelloTerminalStateCard_Only()
+    {
+        var f = RelayEndToEndTests.Fixture().Where(e => e.Dir == "cab").ToDictionary(e => e.Seq);
+        Assert.Equal(0, LmApplication.ResyncSlot((byte)f[1].Kind, f[1].Bytes));   // control hello
+        Assert.Equal(2, LmApplication.ResyncSlot((byte)f[15].Kind, f[15].Bytes)); // ULG 8 status
+        Assert.Equal(-1, LmApplication.ResyncSlot((byte)f[2].Kind, f[2].Bytes));  // control 13
+        Assert.Equal(-1, LmApplication.ResyncSlot(4, new byte[24]));              // clock
+        var card = new byte[80];
+        BinaryPrimitives.WriteUInt32LittleEndian(card, 80);
+        BinaryPrimitives.WriteUInt16LittleEndian(card.AsSpan(4), 11);
+        Assert.Equal(3, LmApplication.ResyncSlot(2, card));
+        Assert.Contains(f.Values, e => LmApplication.ResyncSlot((byte)e.Kind, e.Bytes) == 1);  // ULG 9 terminal in the boot
     }
 
     [Fact]
@@ -234,18 +274,33 @@ public class MultiLmEndToEndTests
     sealed class Rig : IAsyncDisposable
     {
         public required HubServer Hub;
+        public required HubOptions HubOptions;
+
+        /// <summary>Stops the hub (all its state gone) and starts a fresh one on the same port.</summary>
+        public async Task RestartHub()
+        {
+            var port = Hub.Port;
+            await Hub.DisposeAsync();
+            L("--- hub restarted ---");
+            Hub = new HubServer(new HubOptions
+            {
+                Listen = new IPEndPoint(IPAddress.Loopback, port), TokenFor = HubOptions.TokenFor, AllowedLmsFor = HubOptions.AllowedLmsFor,
+                Catalog = HubOptions.Catalog, Info = L, Debug = L,
+            });
+            Hub.Start();
+        }
         public List<RelayNode> Relays { get; } = new();
         public List<string> Log { get; } = new();
         public void L(string s) { lock (Log) Log.Add(s); }
         public bool Logged(string part) { lock (Log) return Log.Any(l => l.Contains(part)); }
         public string All() { lock (Log) return string.Join("\n", Log); }
 
-        public async Task<RelayNode> Relay(string lanIp, string? lm = null, string? code = null, string id = "home-a", bool waitJoin = true, SeatConflictPolicy seat = SeatConflictPolicy.Keep)
+        public async Task<RelayNode> Relay(string lanIp, string? lm = null, string? code = null, string id = "home-a", bool waitJoin = true, SeatConflictPolicy seat = SeatConflictPolicy.Keep, int retryMs = 60_000)
         {
             var r = new RelayNode(new RelayOptions
             {
                 LanIp = IPAddress.Parse(lanIp), HubHost = "127.0.0.1", HubPort = Hub.Port, RelayId = id, Token = TokBytes,
-                SessionPort = 0, Discovery = false, Lm = lm, LmCode = code, JoinRetryMs = 60_000, SeatConflict = seat,
+                SessionPort = 0, Discovery = false, Lm = lm, LmCode = code, JoinRetryMs = retryMs, SeatConflict = seat,
                 Info = L, Warn = L, Debug = L,
             });
             r.Start();
@@ -265,12 +320,13 @@ public class MultiLmEndToEndTests
 
     static Rig Start(LmCatalog catalog, Func<string, IReadOnlySet<string>?>? allowed = null)
     {
-        var rig = new Rig { Hub = null! };
-        rig.Hub = new HubServer(new HubOptions
+        var rig = new Rig { Hub = null!, HubOptions = null! };
+        rig.HubOptions = new HubOptions
         {
             Listen = new IPEndPoint(IPAddress.Loopback, 0), TokenFor = _ => TokBytes, AllowedLmsFor = allowed ?? (_ => null),
             Catalog = catalog, Info = rig.L, Debug = rig.L,
-        });
+        };
+        rig.Hub = new HubServer(rig.HubOptions);
         rig.Hub.Start();
         return rig;
     }
@@ -502,5 +558,66 @@ public class MultiLmEndToEndTests
         Assert.True(rig.Logged("seat 7 taken over by the cab at " + net + "12"), rig.All());
         Assert.Equal(IPAddress.Parse(net + "12"), r.TakenSeats.Single().Cab.Address);
         Assert.True(await Until(() => rig.Hub.CabsOn("main") == 1));
+    }
+
+    /// <summary>Synthetic ULG 11 card insert (no real card data).</summary>
+    static byte[] Card()
+    {
+        var p = new byte[80];
+        BinaryPrimitives.WriteUInt32LittleEndian(p, 80);
+        BinaryPrimitives.WriteUInt16LittleEndian(p.AsSpan(4), 11);
+        System.Text.Encoding.ASCII.GetBytes("TESTCARD0000000000000000000000").CopyTo(p, 28);
+        return p;
+    }
+
+    [Fact]
+    public async Task HubRestart_RelayResyncsCabState_CardAlreadyIn_HubAnswersAgain()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog());
+        var r = await rig.Relay(net + "1", lm: "casual");
+        await using var cab = await Cab(r, net + "1", net + "11", 3);
+        await cab.SendAsync(2, Card());
+        Assert.True((await cab.WaitFor(3)).Count >= 3, rig.All());
+        Assert.True(await Until(() => rig.Logged("cab 1 card inserted")), rig.All());
+
+        await rig.RestartHub();
+        Assert.True(await Until(() => rig.Logged("resynced (card already in)"), 15_000), rig.All());
+        Assert.True(rig.Logged("sent the hub the current state of 1 cab(s)"), rig.All());
+        Assert.Equal(1, rig.Hub.CabsOn("casual"));
+        var before = r.HubAnswers;
+        var got = (await cab.WaitFor(1)).Count;
+        await cab.SendAsync(2, State(2));
+        Assert.True((await cab.WaitFor(got + 2)).Count >= got + 2, rig.All());
+        Assert.True(await Until(() => r.HubAnswers >= before + 2), rig.All());
+    }
+
+    [Fact]
+    public async Task RefusedCab_AsksAgain_GetsSeatOnceFreed_WarnsOnce()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog(LmSharing.SharedExperimental));
+        var ra = await rig.Relay(net + "2", lm: "casual", id: "home-a");
+        var rb = await rig.Relay(net + "3", lm: "casual", id: "home-b", retryMs: 1000);
+        await using var a = await Cab(ra, net + "2", net + "21", 4);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1));
+        await using var b = await Cab(rb, net + "3", net + "31", 4);
+        Assert.True(await Until(() => rig.Logged("no seat (seat 4")), rig.All());
+        await Task.Delay(4500); // two more asks, same answer
+        int Warned() { lock (rig.Log) return rig.Log.Count(l => l.Contains("hub gave cab " + net + "31 no seat")); }
+        Assert.Equal(1, Warned());
+
+        await ra.DisposeAsync(); rig.Relays.Remove(ra);   // home-a goes away: seat 4 frees up
+        Assert.True(await Until(async () => (await RelayNode.ListLmsAsync("127.0.0.1", rig.Hub.Port, "x", TokBytes, CancellationToken.None))
+            .Single(l => l.Id == "casual").Seats!.SingleOrDefault()?.Relay == "home-b", 10_000), rig.All());
+        await b.SendAsync(2, State(2));
+        Assert.True(await Until(() => rig.Logged("cab " + net + "31 got a seat on the hub")), rig.All());
+    }
+
+    static async Task<bool> Until(Func<Task<bool>> cond, int ms)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < ms) { if (await cond()) return true; await Task.Delay(200); }
+        return await cond();
     }
 }

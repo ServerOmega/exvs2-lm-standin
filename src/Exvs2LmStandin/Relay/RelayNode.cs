@@ -67,6 +67,36 @@ public sealed class RelayNode : IAsyncDisposable
         public bool Refused { get; set; }
         /// <summary>Sent to the hub but not answered yet; replayed locally if the hub refuses the cab.</summary>
         public List<(byte Kind, byte[] Payload)> Unanswered { get; } = new();
+        /// <summary>Last state-bearing message per resync slot (see LmApplication.ResyncSlot), replayed to a new hub.</summary>
+        public SortedDictionary<int, (byte Kind, byte[] Payload)> Last { get; } = new();
+        /// <summary>Why the hub last refused this cab (warn once per reason).</summary>
+        public string? RefusedWhy { get; set; }
+        /// <summary>Asked the hub for a seat again after a refusal; log when it answers.</summary>
+        public bool Retrying { get; set; }
+    }
+
+    /// <summary>CabUp plus the cab's remembered state, for a hub that has not seen it (call under _lock).</summary>
+    private static List<TunnelMessage> Announce(RelayCab cab)
+    {
+        var l = new List<TunnelMessage> { TunnelMessage.CabUp(cab.Key, cab.Link.Peer.Address, (ushort)cab.Link.Peer.Port) };
+        foreach (var (kind, p) in cab.Last.Values) l.Add(new TunnelMessage(TunnelType.Resync, cab.Key, Kind: kind, Payload: p));
+        return l;
+    }
+
+    /// <summary>Asks the hub again for a seat for every refused cab (a seat may have freed up).</summary>
+    private void RetryRefused()
+    {
+        var msgs = new List<TunnelMessage>();
+        lock (_lock)
+        {
+            if (_tunnel is null) return;
+            foreach (var cab in _byKey.Values.Where(c => c.Refused))
+            {
+                cab.Refused = false; cab.Retrying = true; cab.Unanswered.Clear();
+                msgs.AddRange(Announce(cab));
+            }
+        }
+        foreach (var m in msgs) SendToHub(m);
     }
 
     private readonly RelayOptions _o;
@@ -112,7 +142,7 @@ public sealed class RelayNode : IAsyncDisposable
                 if (_seatWarned.TryGetValue(key, out var at) && Now - at < 60_000) return false;
                 _seatWarned[key] = Now;
             }
-            _o.Warn($"seat {d.Seat} is already used by the cab at {d.Holder.Address} (since {d.HolderSince:HH:mm:ss} UTC); ignoring the second cab at {cab.Address}. Give one of them another seat number in its test menu.");
+            _o.Warn($"seat {d.Seat} is already used by the cab at {d.Holder.Address} (since {d.HolderSince?.ToLocalTime():HH:mm:ss}); ignoring the second cab at {cab.Address}. Give one of them another seat number in its test menu.");
             return false;
         }
         if (!claim) return true;
@@ -247,6 +277,8 @@ public sealed class RelayNode : IAsyncDisposable
                 _byKey.Remove(cab.Key);
                 cab.Up = false;
                 cab.Local = NewLocalApp();
+                cab.Last.Clear();
+                cab.Refused = false; cab.RefusedWhy = null; cab.Retrying = false;
                 _o.Info($"{from.Address} is reconnecting");
             }
 
@@ -262,6 +294,8 @@ public sealed class RelayNode : IAsyncDisposable
 
             foreach (var m in input.Messages)
             {
+                var slot = LmApplication.ResyncSlot(m.Kind, m.Payload);
+                if (slot >= 0) cab.Last[slot] = (m.Kind, m.Payload);
                 if (m.Kind == 4 && _o.LocalClock)
                 {
                     foreach (var o in cab.Local.Handle(m.Kind, m.Payload, out _, out _)) sends.AddRange(cab.Link.Enqueue(o.Kind, o.Payload, Now));
@@ -410,9 +444,16 @@ public sealed class RelayNode : IAsyncDisposable
                 List<(ushort, byte, byte[])> flush;
                 lock (_lock)
                 {
-                    foreach (var cab in _byKey.Values) { cab.Refused = false; cab.Unanswered.Clear(); }
+                    var resynced = 0;
+                    foreach (var cab in _byKey.Values) { cab.Refused = false; cab.Retrying = false; cab.RefusedWhy = null; cab.Unanswered.Clear(); }
                     foreach (var cab in _byKey.Values)
-                        conn.SendAsync(TunnelMessage.CabUp(cab.Key, cab.Link.Peer.Address, (ushort)cab.Link.Peer.Port), _cts.Token).GetAwaiter().GetResult();
+                    {
+                        // The hub may be new (restart) or may have dropped us: tell it who each cab is and
+                        // what it last said (boot, terminal, status, card), so its state matches the cab's.
+                        foreach (var m in Announce(cab)) conn.SendAsync(m, _cts.Token).GetAwaiter().GetResult();
+                        if (cab.Last.Count > 0) resynced++;
+                    }
+                    if (resynced > 0) _o.Info($"sent the hub the current state of {resynced} cab(s)");
                     flush = _pending.ToList();
                     _pending.Clear();
                     _tunnel = conn;
@@ -465,6 +506,7 @@ public sealed class RelayNode : IAsyncDisposable
     private async Task RunTunnel(TunnelConnection conn)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        var pings = 0;
         var pinger = Task.Run(async () =>
         {
             try
@@ -473,6 +515,7 @@ public sealed class RelayNode : IAsyncDisposable
                 {
                     SendToHub(TunnelMessage.Ping(Now));
                     await Task.Delay(RelayDefaults.PingIntervalMs, stop.Token);
+                    if (++pings % Math.Max(1, _o.JoinRetryMs / RelayDefaults.PingIntervalMs) == 0) RetryRefused();
                 }
             }
             catch (OperationCanceledException) { }
@@ -519,18 +562,32 @@ public sealed class RelayNode : IAsyncDisposable
                     _byKey.TryGetValue(m.Key, out cab);
                     if (cab is null) return;
                     cab.Refused = true;
+                    cab.Retrying = false;
                     foreach (var (k, p) in cab.Unanswered) sends.AddRange(AnswerLocally(cab, k, p));
                     cab.Unanswered.Clear();
+                    if (cab.RefusedWhy == why) why = null; // asked again, same answer: already said
+                    else cab.RefusedWhy = why;
                 }
-                _o.Warn($"hub gave cab {cab.Link.Peer.Address} no seat ({TunnelConnection.Safe(why)}); answering it locally");
+                if (why is not null)
+                    _o.Warn($"hub gave cab {cab.Link.Peer.Address} no seat ({TunnelConnection.Safe(why)}); answering it locally and asking again every {_o.JoinRetryMs / 1000} s");
                 foreach (var d in sends) await SendUdp(d, cab.Link.Peer);
                 break;
             }
             case TunnelType.App:
             {
                 RelayCab? cab;
-                lock (_lock) { _byKey.TryGetValue(m.Key, out cab); cab?.Unanswered.Clear(); }
+                var gotSeat = false;
+                lock (_lock)
+                {
+                    _byKey.TryGetValue(m.Key, out cab);
+                    if (cab is not null)
+                    {
+                        cab.Unanswered.Clear();
+                        if (cab.Retrying) { cab.Retrying = false; cab.RefusedWhy = null; gotSeat = true; }
+                    }
+                }
                 if (cab is null) return; // cab rebooted meanwhile
+                if (gotSeat) _o.Info($"cab {cab.Link.Peer.Address} got a seat on the hub; the hub answers it again");
                 Interlocked.Increment(ref HubAnswers);
                 await EnqueueAndSend(cab, m.Kind, m.Payload!);
                 break;

@@ -16,6 +16,7 @@ public enum TunnelType : byte
     Join = 9,        // relay -> hub: JSON JoinRequest (lm id, optional join code)
     JoinResult = 10, // hub -> relay: JSON JoinResult
     CabRefused = 11, // hub -> relay: this cab gets no seat on the LM (UTF-8 reason); answer it locally
+    Resync = 12,     // relay -> hub: a cab's last boot/state/card message again (App layout) after a reconnect; hub updates state, sends nothing
 }
 
 /// <summary>One message inside the encrypted tunnel. Encoding: type u8, key u16, then per type.</summary>
@@ -32,7 +33,7 @@ public sealed record TunnelMessage(TunnelType Type, ushort Key = 0, IPAddress? A
     public static TunnelMessage Data(TunnelType type, byte[] body, ushort key = 0) => new(type, key, Payload: body);
 
     /// <summary>Types that carry a length-prefixed body (App layout).</summary>
-    public static bool HasBody(TunnelType t) => t is TunnelType.App or TunnelType.List or TunnelType.ListReply or TunnelType.Join or TunnelType.JoinResult or TunnelType.CabRefused;
+    public static bool HasBody(TunnelType t) => t is TunnelType.App or TunnelType.List or TunnelType.ListReply or TunnelType.Join or TunnelType.JoinResult or TunnelType.CabRefused or TunnelType.Resync;
 
     public byte[] Encode()
     {

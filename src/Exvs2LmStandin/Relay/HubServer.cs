@@ -110,7 +110,7 @@ public sealed class HubServer : IAsyncDisposable
         await using var inLine = new DelayLine(_o.InjectRttMs - _o.InjectRttMs / 2, _o.InjectJitterMs - _o.InjectJitterMs / 2);
         var session = new RelaySession(name, conn, outLine, _o.AllowedLmsFor(conn.RelayId), _cts.Token);
         _relays[id] = session;
-        _o.Info($"relay '{name}' connected from {remote}");
+        session.Remote = remote;
         try
         {
             while (!_cts.IsCancellationRequested)
@@ -130,7 +130,9 @@ public sealed class HubServer : IAsyncDisposable
             _relays.TryRemove(id, out _);
             session.Closed = true;
             Leave(session);
-            _o.Info($"relay '{name}' disconnected");
+            if (session.Announced) _o.Info($"relay '{name}' disconnected");
+            else if (session.Listed) _o.Info($"relay '{name}' listed LMs from {remote}");
+            else _o.Info($"relay '{name}' connected from {remote} and left without joining");
             await conn.DisposeAsync();
             tcp.Dispose();
         }
@@ -164,6 +166,10 @@ public sealed class HubServer : IAsyncDisposable
         public IPAddress? LanIp { get; set; }
         public LmRuntime? Lm { get; set; }
         public bool JoinAttempted { get; set; }
+        public string Remote { get; set; } = "?";
+        /// <summary>"connected" was logged (on JOIN or relay info); list-only sessions log one line at the end.</summary>
+        public bool Announced { get; set; }
+        public bool Listed { get; set; }
         public ConcurrentDictionary<ushort, HubCab> Cabs { get; } = new();
         public volatile bool Closed;
 
@@ -174,12 +180,18 @@ public sealed class HubServer : IAsyncDisposable
 
     private void Process(RelaySession s, TunnelMessage m)
     {
+        if (!s.Announced && m.Type is TunnelType.Join or TunnelType.RelayInfo or TunnelType.CabUp)
+        {
+            s.Announced = true;
+            _o.Info($"relay '{s.Name}' connected from {s.Remote}");
+        }
         switch (m.Type)
         {
             case TunnelType.Ping:
                 s.Send(TunnelMessage.Pong(m.Time));
                 break;
             case TunnelType.List:
+                s.Listed = true;
                 s.Send(TunnelMessage.Data(TunnelType.ListReply, LmJson.Encode(Listing(s, LmJson.Decode<JoinRequest>(m.Payload)))));
                 break;
             case TunnelType.Join:
@@ -208,6 +220,16 @@ public sealed class HubServer : IAsyncDisposable
                 else if (ev is CabEvent.ExitSave) _o.Info($"relay '{s.Name}': cab {m.Key} test menu Exit & Save");
                 else if (ev is CabEvent.Unanswered) _o.Debug($"relay '{s.Name}': cab {m.Key} ULG {ulgId} not answered");
                 foreach (var o in outs) Deliver(s, cab, o);
+                break;
+            }
+            case TunnelType.Resync:
+            {
+                // A cab this hub has not seen boot (hub restarted, or the cab booted while the hub was away):
+                // its relay replays the last hello / terminal / status / card so the LM state matches. The cab
+                // already had its answers, so nothing is sent back and nothing fans out.
+                if (!s.Cabs.TryGetValue(m.Key, out var cab)) { _o.Debug($"relay '{s.Name}': resync for unknown cab {m.Key}"); break; }
+                cab.App.Handle(m.Kind, m.Payload!, out var ev, out _);
+                if (ev is CabEvent.CardInserted) _o.Info($"relay '{s.Name}': cab {m.Key} resynced (card already in)");
                 break;
             }
         }

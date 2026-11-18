@@ -77,6 +77,8 @@ public sealed class LmCatalog
         public string? Name { get; set; }
         public string? Description { get; set; }
         public string? Visibility { get; set; }
+        /// <summary>Alias for visibility: true = public, false = private.</summary>
+        public bool? Public { get; set; }
         public string? JoinCode { get; set; }
         public string? JoinCodeFile { get; set; }
         public int? MaxCabs { get; set; }
@@ -101,7 +103,7 @@ public sealed class LmCatalog
         {
             root = JsonSerializer.Deserialize<FileRoot>(File.ReadAllText(path), new JsonSerializerOptions
             {
-                PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true,
+                PropertyNameCaseInsensitive = true, UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true,
             }) ?? new FileRoot();
         }
         catch (JsonException ex) { throw new ArgumentException($"{path}: not valid JSON ({ex.Message})"); }
@@ -110,7 +112,9 @@ public sealed class LmCatalog
         var lms = (root.Lms ?? new()).Select(f =>
         {
             var id = f.Id ?? throw new ArgumentException($"{path}: every LM needs an id");
-            var vis = (f.Visibility ?? "public").ToLowerInvariant();
+            var vis = (f.Visibility ?? (f.Public is false ? "private" : "public")).ToLowerInvariant();
+            if (f.Public is bool pub && f.Visibility is not null && (vis == "public") != pub)
+                throw new ArgumentException($"LM '{id}': \"public\": {pub.ToString().ToLowerInvariant()} contradicts \"visibility\": \"{f.Visibility}\"");
             if (vis is not ("public" or "private")) throw new ArgumentException($"LM '{id}': visibility must be public or private");
             var sharing = (f.Sharing ?? "isolated").ToLowerInvariant() switch
             {

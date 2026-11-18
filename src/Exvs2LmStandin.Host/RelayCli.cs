@@ -92,8 +92,7 @@ static class RelayCli
 
     static int WriteToken(string[] a)
     {
-        if (a.Length < 2) throw new ArgumentException("relay-token needs a file name");
-        var path = Path.GetFullPath(a[1]);
+        var path = RelaysFile.TokenOutputPath(a);
         if (File.Exists(path)) throw new ArgumentException($"{path} already exists; delete it first if you want a new token");
         File.WriteAllText(path, TunnelCrypto.NewToken() + Environment.NewLine);
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);

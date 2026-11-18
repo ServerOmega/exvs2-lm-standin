@@ -22,4 +22,12 @@ public static class RelaysFile
         return (map, allowed);
     }
 
+    /// <summary>The FILE argument of relay-token: refuses options ("--out") so a token never lands in a file named like one.</summary>
+    public static string TokenOutputPath(string[] args)
+    {
+        if (args.Length < 2) throw new ArgumentException("relay-token needs a file name");
+        if (args.Length > 2 || args[1].StartsWith('-')) throw new ArgumentException("usage: relay-token FILE (no options; the token is written to FILE and never printed)");
+        return Path.GetFullPath(args[1]);
+    }
+
 }

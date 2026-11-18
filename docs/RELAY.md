@@ -1,6 +1,6 @@
 # LM relay (EXPERIMENTAL)
 
-**Status: prototype (0.3.1-test: named LMs, LM browser, seat map).** Tested on a Linux test box
+**Status: prototype (0.3.2-test: named LMs, LM browser, seat map, state resync after a hub restart).** Tested on a Linux test box
 and against a hub on a VPS (over an SSH tunnel), with a simulated cab that replays the
 cab side of our real-LM fresh-boot capture, and with injected latency. Not yet tested with a
 real cab. Nothing here is needed to use the normal stand-in.
@@ -174,6 +174,20 @@ Named LMs (0.3.1) add five message types with a JSON body (same layout as `App`)
 | `Join` (9) | relay → hub | `{"lm":"id" or null for the default,"code":"…" or null}` |
 | `JoinResult` (10) | hub → relay | `{"ok","lm","name","error","group","shared"}` |
 | `CabRefused` (11) | hub → relay | UTF-8 reason; this cab gets no seat (LM full, seat collision); the relay answers it locally |
+| `Resync` (12) | relay → hub | 0.3.2: App layout; a cab's last hello / ULG 9 terminal / ULG 8 status / ULG 11 card, replayed after `CabUp` when the hub hasn't seen the cab boot. The hub updates its state and sends nothing back |
+
+**State resync (0.3.2).** The relay remembers, per cab, the last control hello, ULG 9, ULG 8 and
+ULG 11 it saw (whether the hub or the built-in LM answered). Whenever the tunnel comes up (hub
+restart, network drop, a cab that booted while the hub was away) and whenever it asks again for a
+refused cab's seat, it sends `CabUp` followed by those messages as `Resync`. The hub runs them
+through that cab's LM state and drops the replies, so a hub that restarted mid-session knows
+the cab id, status and that a card is in, without the cab rebooting. Resync does not fan out
+to other cabs; they already saw those updates before the restart.
+
+**Refused cabs ask again (0.3.2).** A cab the hub refused (LM full, seat taken on a shared LM)
+is answered locally, and the relay asks the hub for its seat again every `JoinRetryMs` (30 s).
+The warning is printed once per reason; when the hub takes the cab back the relay logs
+"got a seat on the hub".
 
 A 0.3.1 relay sends `Join` right after the handshake and waits for `JoinResult` before
 `RelayInfo`. A 0.3.0 relay never sends `Join`; the hub puts it on the default LM when its
@@ -205,7 +219,8 @@ Not protected: someone with the token can act as that relay. Use one token per r
   the hub is down are answered locally (fallback) or queued (`--no-fallback`, up to 512).
 - In-store relays only reach cabs behind the same relay (isolated LMs, the default), and not at
   all in fallback mode. Shared LMs are experimental (§10.3).
-- After a hub restart the hub starts each cab fresh (it doesn't know a card is already in).
+- After a hub restart the relay resyncs each cab's last hello, terminal, status and card (0.3.2).
+  Anything else the hub learned before the restart is gone; other cabs aren't re-told.
 - Replays (ULG 24/25/26) and LM settings are not handled, the same as the stand-in.
 - One TCP stream: a lost packet delays later replies by one retransmit (head-of-line blocking).
   Replies are small and rare, so this is acceptable for the prototype.
@@ -287,7 +302,7 @@ flowchart LR
 |---|---|
 | `id` | 1-32 of `a-z 0-9 - _`; what `--lm` uses |
 | `name`, `description` | shown in the LM browser |
-| `visibility` | `public` (listed) or `private` (not listed; joining needs the code) |
+| `visibility` | `public` (listed) or `private` (not listed; joining needs the code). `"public": true/false` works too; both at once must agree. Unknown keys are an error (0.3.2), so a typo can't silently make a private LM public |
 | `joinCode` / `joinCodeFile` | code for a private LM (a file next to the list is better; never logged) |
 | `maxCabs` | 1-16 (the discovery ports 49000-49015 make 16 the hard limit per LM) |
 | `group` | discovery group the relay uses until a cab announces its own |
