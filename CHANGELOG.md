@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Seat protection fixes** from a simulated-cab bug hunt (two homes racing, holds expiring, relay
+  and hub restarts, codes, full LMs, churn): held and playing seats now survive a hub restart
+  (`--seat-state-file`, default `hub-seats.json`); a relay is matched by name *and* the address it
+  connects from, and a second relay with a connected relay's name is refused; seat checks are one
+  atomic step; a cab reconnecting its link keeps its seat. See docs/RELAY.md.
+
 - **`relay list-lms --json` / `relay seats --json`** for the launcher's seat map: one versioned JSON
   line (`{"v":1,"ok":true,"relayId":..,"lms":[..]}`, or `ok:false` with `auth|timeout|unreachable`).
   Same data as the text tables: relay names and since-times, never codes or IPs (the error

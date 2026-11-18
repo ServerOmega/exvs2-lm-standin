@@ -24,6 +24,8 @@ static class RelayCli
               --relays-file FILE     one "relayId token [lm1,lm2]" per line, instead of one shared --token-file
                                      (the optional list limits which LMs that relay may list and join)
               --max-relays N         default 64
+              --seat-state-file FILE who sits where, kept across hub restarts so playing cabs get their seats
+                                     back first (default hub-seats.json in the working folder; "none" = off)
               --lm-serial-file FILE  LM serial to send (never logged)
 
           Exvs2LmStandin.Host relay --hub HOST[:PORT] --token-file FILE [options]
@@ -193,6 +195,7 @@ static class RelayCli
             InjectRttMs = IntOpt(a, "--inject-rtt-ms", 0, 0, 5000),
             InjectJitterMs = IntOpt(a, "--inject-jitter-ms", 0, 0, 5000),
             Serial = serial,
+            SeatStateFile = (Opt(a, "--seat-state-file") ?? "hub-seats.json") is var ssf && ssf.Equals("none", StringComparison.OrdinalIgnoreCase) ? null : Path.GetFullPath(ssf),
             Info = info,
             Debug = debug,
         });

@@ -196,6 +196,26 @@ lost a seat to another home's waiting cab.
 and ask again on the retry timer, so after a hub restart the cabs that were seated get their seats
 back first instead of racing a refused cab for them.
 
+**Seat protection hardening (seat-protection simulation, Nov 2026).**
+- *Seats survive a hub restart.* The hub writes who sits where to `--seat-state-file` (default
+  `hub-seats.json` in its working folder, `none` turns it off) every 2 s and on stop. On start, every
+  seat from a file younger than 10 minutes is held for its relay for `SeatHoldMs` (60 s), so a seat
+  held for a reconnecting relay, or a playing cab whose relay is slower to reconnect than another
+  home's retrying cab, is not lost to the restart. The file has relay names, relay addresses and cab
+  LAN addresses: it is written user-only and never logged.
+- *A relay is its name plus where it connects from.* Taking back a held seat and replacing a stale
+  entry need the same relay name **and** the same remote address, and a JOIN is refused with
+  "another relay called 'X' is already connected from somewhere else" while a relay with that name
+  (any case) is connected from another address. Before, two homes sharing a token and a relay name
+  (and the usual 192.168.1.x LAN) could knock each other's playing cab off its seat. A home whose
+  public IP changes while its relay is down gets its seats after the hold instead.
+- *One decision per cab.* Seat checks and taking the seat happen under one lock; a seat being taken
+  back from the hold can no longer slip to another relay in between (and the held seat is kept when
+  the cab is refused).
+- *A cab reconnecting its link keeps its seat.* The relay tells the hub the old link is down only
+  after the cab is up again under its new key; the hub swaps the two in one step (no moment with the
+  seat free, and a full LM doesn't refuse the cab's own new link).
+
 **In-flight messages when the hub dies (0.3.2).** Messages sent to the hub but not answered when
 the tunnel drops are answered by the built-in LM right away (or queued with `--no-fallback`),
 instead of each cab waiting for its own retry. In the stress round every tunneled cab lost one boot
