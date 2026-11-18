@@ -596,7 +596,7 @@ public sealed class HubServer : IAsyncDisposable
         Exvs2LmStandin.Seat.SeatReport rep;
         try
         {
-            target.Send(TunnelMessage.Data(TunnelType.SeatCommand, LmJson.Encode(new Exvs2LmStandin.Seat.SeatCommand(id, req.Op, seat))));
+            target.Send(TunnelMessage.Data(TunnelType.SeatCommand, LmJson.Encode(new Exvs2LmStandin.Seat.SeatCommand(id, req.Op, seat, req.Code))));
             var first = await Task.WhenAny(done.Task, Task.Delay(_o.SeatCommandTimeoutMs, _cts.Token));
             if (first != done.Task) return new(false, Exvs2LmStandin.Seat.SeatStatus.Timeout, "your relay did not answer", lm.Def.Id);
             rep = await done.Task;
@@ -606,7 +606,7 @@ public sealed class HubServer : IAsyncDisposable
         SeatControlResult From(bool ok, string status, string? msg, int? hold = null) =>
             new(ok, status, msg, lm.Def.Id, rep.Allow, rep.Configured, rep.CabSeat, rep.CabRunning, hold);
 
-        if (req.Op == "status") return From(true, Exvs2LmStandin.Seat.SeatStatus.Status, rep.Message);
+        if (req.Op == "status") return rep.Status == Exvs2LmStandin.Seat.SeatStatus.Status ? From(true, rep.Status, rep.Message) : From(false, rep.Status, rep.Message);
         if (rep.Status != Exvs2LmStandin.Seat.SeatStatus.Ok)
         {
             _o.Info($"relay '{target.Name}': web seat change to {seat} not made: {rep.Status}");

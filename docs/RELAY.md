@@ -464,7 +464,15 @@ again and then holds the seat for that relay for `--seat-hold-s` (default 120 s,
 Whichever cab of that relay boots on the seat gets it and the hold is used up. A new pick replaces the old
 hold. Seat protection is otherwise unchanged.
 
-**Relay checks** (it decides): `allowSeatChange` on (default off), `pcbConfigPath` set and the file found,
+**Pair code.** Pairing a card with a relay *name* alone is a claim anyone could make, so with seat change on, the
+relay makes a pair code on first start (8 characters, shown as `XXXX-XXXX` on its console and kept in
+`seat-pair.code` next to the token file, or `--seat-pair-code-file` / `"pairCodeFile"`). The player gives it to the
+web page (or the launcher reads the file) when pairing; the card server keeps it with the pairing and sends it with
+each seat command; the hub passes it through without logging it. A wrong or missing code gets `PairCodeWrong`
+for set *and* status (status then says nothing about the cab). Delete the file to make a new code (old pairings
+stop working).
+
+**Relay checks** (it decides): `allowSeatChange` on (default off), the pair code, `pcbConfigPath` set and the file found,
 the cab closed. "Closed" means no `vsac*` process runs from that cab's game folder (a `vsac*` process whose
 path can't be read counts as running) and no live session link on the cab's current seat comes from an
 address of this PC. Then: backup `testmode_pcb.json.bak-seat-YYYYMMDD-HHMMSS` (last 10 kept), replace the
@@ -476,14 +484,15 @@ put the original back. Nothing else is changed and nothing is run.
 |---|---|
 | `--allow-seat-change` / `--no-seat-change` | turn it on / force it off (flags win over the config file) |
 | `--pcb-config PATH` | the cab's `29\testmode_pcb.json`, its `29` folder, or its game folder |
-| `--relay-config FILE` | `{"allowSeatChange": true, "pcbConfigPath": "E:\\Games\\...\\29\\testmode_pcb.json"}` |
+| `--relay-config FILE` | `{"allowSeatChange": true, "pcbConfigPath": "E:\\Games\\...\\29\\testmode_pcb.json", "pairCodeFile": "..."}` |
+| `--seat-pair-code-file FILE` | where the pair code is kept (default `seat-pair.code` next to `--token-file`) |
 
 | Hub | |
 |---|---|
 | `--control-token-file FILE` | turns web seat changes on; make it with `relay-token`; must differ from the relay token |
 | `--seat-hold-s N` | hold after a change (default 120, 0 = none) |
 
-Status words (`status` in the JSON): `Ok`, `Status`, `SeatChangeOff`, `NotConfigured`, `CabRunning`,
+Status words (`status` in the JSON): `Ok`, `Status`, `SeatChangeOff`, `PairCodeWrong`, `NotConfigured`, `CabRunning`,
 `BadFile`, `BadSeat`, `WriteFailed`, `RelayOffline`, `Unsupported` (relay too old), `WrongLm`, `SeatTaken`,
 `SeatHeld`, `LmFull`, `Timeout`, `NotAllowed`, `Invalid`.
 
