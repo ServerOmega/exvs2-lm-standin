@@ -29,6 +29,10 @@ Linux version and a friendlier, game-style console.
 - Defaults: missing `listen` now means `auto` (was `127.0.0.1`); `logLevel` `info` (was `debug`)
   and `rawPackets` off (was on). Files that set them are unaffected.
 - Quitting from the prompt asks for confirmation.
+- **Experimental LM relay** (`relay`, `hub`, `relay-token` commands): the relay answers discovery
+  and runs the cab links on the LAN, the hub runs the LM remotely over one authenticated,
+  encrypted TCP connection. Latency injection for testing. Timing analysis and design in
+  docs/RELAY.md. Tested with a simulated cab only.
 
 ## v0.1.0-pre (2026-11-17)
 

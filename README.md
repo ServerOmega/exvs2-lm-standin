@@ -322,6 +322,12 @@ and the important events also show in `journalctl -u exvs2-lm-standin`.
   It uses Wine's socket layer, the same as the cab. Use `--no-color` if the Wine console shows
   stray characters.
 
+## Experimental: LM relay
+
+`relay` and `hub` modes let the LM run remotely (for example next to the matchmaker) while a
+small relay on the player's LAN answers the cabs' broadcasts and keeps their link up. This is
+a prototype, not yet tested with a real cab. See [docs/RELAY.md](docs/RELAY.md).
+
 ## Troubleshooting
 
 | Symptom | Likely cause / fix |

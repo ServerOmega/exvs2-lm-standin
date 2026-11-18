@@ -16,6 +16,9 @@ using Exvs2LmStandin.Ulg;
 // with an LM-shaped reply (fields from the real-LM capture), broadcasts announces, and
 // (EXPERIMENTAL) runs a 60 Hz link keepalive toward the cab's session port.
 
+// EXPERIMENTAL relay modes (docs/RELAY.md) live in RelayCli.cs.
+if (RelayCli.IsRelayCommand(args)) return await RelayCli.Run(args);
+
 // ---------- configuration: standin.json (optional) + command line ----------
 if (CommandLine.WantsHelp(args)) { Console.WriteLine(CommandLine.Usage); return 0; }
 var version = typeof(StandinConfig).Assembly.GetName().Version is { } ver ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "0.0.0";
