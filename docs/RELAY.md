@@ -350,6 +350,11 @@ LM 'casual' (Casuals) [shared: one store across homes]: 3/8 cabs, 5 free
 ./Exvs2LmStandin.Host relay --hub hub.example.org:48100 --token-file relay.token --lm friends --lm-code-file friends.code
 ```
 
+Add `--json` to `list-lms` or `seats` for one machine-readable line (used by the launcher's seat
+map): `{"v":1,"ok":true,"relayId":"home-a","lms":[{"id":..,"seats":[{"seat":1,"relay":"home-a","sinceUtc":..}]}]}`.
+A seat held for a dropped relay shows its name with ` (reconnecting)`. Errors are
+`{"v":1,"ok":false,"error":"auth|timeout|unreachable","message":..}` with exit code 1.
+
 **Fallback.** If the chosen LM doesn't exist, the token may not use it, the code is wrong or
 the LM is full, the hub answers `JoinResult` with the reason; the relay logs it once
 (`hub refused LM 'x': …; answering cabs locally`), answers its cabs from the built-in LM so they

@@ -37,10 +37,12 @@ static class RelayCli
               --no-fallback          don't answer cabs locally while the hub is unreachable
               --remote-clock         send clock sync to the hub too (default: answered here)
 
-          Exvs2LmStandin.Host relay list-lms --hub HOST[:PORT] --token-file FILE [--relay-id NAME]
+          Exvs2LmStandin.Host relay list-lms --hub HOST[:PORT] --token-file FILE [--relay-id NAME] [--json]
               The LM browser: public LMs with cabs, free seats and taken seat numbers.
-          Exvs2LmStandin.Host relay seats --hub HOST[:PORT] --token-file FILE [--lm ID] [--lm-code-file FILE]
+          Exvs2LmStandin.Host relay seats --hub HOST[:PORT] --token-file FILE [--lm ID] [--lm-code-file FILE] [--json]
               Seat map of one LM (default: the hub's default): which seats are taken, by which home, since when.
+              --json prints one JSON line (for the launcher): {"v":1,"ok":true,"relayId":..,"lms":[..]}
+              or {"v":1,"ok":false,"error":"auth|timeout|unreachable","message":..}. Never contains codes or IPs.
 
           Both:
               --inject-rtt-ms N      TEST: add N ms of round-trip time to the tunnel
@@ -132,14 +134,19 @@ static class RelayCli
         var token = ReadToken(a);
         var relayId = Opt(a, "--relay-id") ?? Environment.MachineName;
         var lm = Opt(a, "--lm");
+        var json = a.Contains("--json");
         using var cts = new CancellationTokenSource(15_000);
         List<LmListing> list;
         try { list = await RelayNode.ListLmsAsync(host, port, relayId, token, cts.Token, seatsOnly ? new JoinRequest(lm ?? "", ReadCode(a)) : null); }
         catch (Exception ex) when (ex is TunnelAuthException or System.Net.Sockets.SocketException or OperationCanceledException or IOException)
         {
-            Console.Error.WriteLine($"Can't reach the hub {host}:{port}: {(ex is OperationCanceledException ? "timed out" : ex.Message)}");
+            var why = ex is OperationCanceledException ? "timed out" : ex.Message;
+            // --json: one line for the launcher; no host or port in it (the caller knows its own hub).
+            if (json) Console.WriteLine(LmBrowser.JsonError(ex is TunnelAuthException ? "auth" : ex is OperationCanceledException ? "timeout" : "unreachable", why));
+            else Console.Error.WriteLine($"Can't reach the hub {host}:{port}: {why}");
             return 1;
         }
+        if (json) { Console.WriteLine(LmBrowser.Json(list, relayId)); return 0; }
         foreach (var line in seatsOnly ? LmBrowser.SeatMap(list, lm) : LmBrowser.Table(list)) Console.WriteLine(line);
         return 0;
     }

@@ -252,6 +252,30 @@ public class LmCatalogTests
         Assert.Equal(17, map.Count);
         Assert.Contains("not found", LmBrowser.SeatMap(Array.Empty<LmListing>(), "x").Single());
     }
+
+    [Fact]
+    public void Browser_Json_IsOneVersionedLine_WithSeats_NoIps()
+    {
+        var since = new DateTime(2026, 11, 18, 7, 30, 0, DateTimeKind.Utc);
+        var l = new LmListing("casual", "Casuals", "anyone", 2, 6, 8, 2, false, true,
+            new[] { new SeatInfo(1, "home-a", since), new SeatInfo(4, "home-b (reconnecting)", since) });
+        var json = LmBrowser.Json(new[] { l }, "home-a\n");
+        Assert.DoesNotContain("\n", json);
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        Assert.Equal(1, root.GetProperty("v").GetInt32());
+        Assert.True(root.GetProperty("ok").GetBoolean());
+        Assert.Equal("home-a", root.GetProperty("relayId").GetString());
+        var lm = root.GetProperty("lms")[0];
+        Assert.Equal("casual", lm.GetProperty("id").GetString());
+        Assert.Equal(8, lm.GetProperty("maxCabs").GetInt32());
+        Assert.Equal(4, lm.GetProperty("seats")[1].GetProperty("seat").GetInt32());
+        Assert.DoesNotMatch(@"\d+\.\d+\.\d+\.\d+", json);
+
+        using var err = System.Text.Json.JsonDocument.Parse(LmBrowser.JsonError("timeout", "timed out"));
+        Assert.False(err.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Equal("timeout", err.RootElement.GetProperty("error").GetString());
+    }
 }
 
 /// <summary>Named LMs end to end on loopback: hub + one or two relays + simulated cabs.</summary>
