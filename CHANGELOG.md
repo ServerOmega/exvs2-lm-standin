@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Web seat change (test).** Clicking a free seat in the card server's web UI can set your own cab's
+  TERMINAL No. (`.TestModeParam.game.networkId` in `29/testmode_pcb.json`) through the hub and your
+  relay, so the next cab boot takes that seat. Off unless the relay has `--allow-seat-change` (or
+  `"allowSeatChange": true` in `--relay-config`) and `--pcb-config`; only that one value, only while
+  the cab is closed, backup first, read back after. The hub needs `--control-token-file` (a separate
+  token for the card server) and holds the new seat for the relay for `--seat-hold-s` (120 s). New
+  CLI: `relay seat-control`. Older relays and hubs keep working (capabilities are negotiated in
+  JOIN). See docs/RELAY.md section 11.
+
 - **Seat protection fixes** from a simulated-cab bug hunt (two homes racing, holds expiring, relay
   and hub restarts, codes, full LMs, churn): held and playing seats now survive a hub restart
   (`--seat-state-file`, default `hub-seats.json`); a relay is matched by name *and* the address it

@@ -445,3 +445,49 @@ seat"). Now:
 
 Cabs on a non-standard session port (only seen in tests) have no seat number; they are listed
 as seat `?` and never collide.
+
+
+## 11. Web seat change (test, Nov 2026)
+
+A player signed in on the card server's web UI clicks a **free** seat on the LM their paired relay is on. The
+cab's own TERMINAL No. decides its seat (session port 48000+N), so the change has to happen in the cab's
+settings on the player's PC. The relay does it, because it already runs next to the cab.
+
+**Flow.** Web page -> card server (checks the card session and that this relay is the card's paired relay) ->
+`relay seat-control --target RELAY --lm LM --set N --json` -> hub (as the client `seat-control`, with the
+**control token**) -> that relay only -> reply back the same way.
+
+**Hub checks** (before the relay is asked): the relay is connected and joined, it announced the `seat1`
+capability, the LM matches, the seat is 1-16 and free (not taken by any home's cab, not held for another
+home, LM not full; on isolated LMs too, like the web and the launcher). After the relay says Ok the hub checks
+again and then holds the seat for that relay for `--seat-hold-s` (default 120 s, listed as `name (reserved)`).
+Whichever cab of that relay boots on the seat gets it and the hold is used up. A new pick replaces the old
+hold. Seat protection is otherwise unchanged.
+
+**Relay checks** (it decides): `allowSeatChange` on (default off), `pcbConfigPath` set and the file found,
+the cab closed. "Closed" means no `vsac*` process runs from that cab's game folder (a `vsac*` process whose
+path can't be read counts as running) and no live session link on the cab's current seat comes from an
+address of this PC. Then: backup `testmode_pcb.json.bak-seat-YYYYMMDD-HHMMSS` (last 10 kept), replace the
+digits of `.TestModeParam.game.networkId`.`value` only, recompute the svd1 SHA-1, write via a temp file, read
+back (must parse, hash, keep the trailing bytes, and differ from the original in that one value only), else
+put the original back. Nothing else is changed and nothing is run.
+
+| Relay | |
+|---|---|
+| `--allow-seat-change` / `--no-seat-change` | turn it on / force it off (flags win over the config file) |
+| `--pcb-config PATH` | the cab's `29\testmode_pcb.json`, its `29` folder, or its game folder |
+| `--relay-config FILE` | `{"allowSeatChange": true, "pcbConfigPath": "E:\\Games\\...\\29\\testmode_pcb.json"}` |
+
+| Hub | |
+|---|---|
+| `--control-token-file FILE` | turns web seat changes on; make it with `relay-token`; must differ from the relay token |
+| `--seat-hold-s N` | hold after a change (default 120, 0 = none) |
+
+Status words (`status` in the JSON): `Ok`, `Status`, `SeatChangeOff`, `NotConfigured`, `CabRunning`,
+`BadFile`, `BadSeat`, `WriteFailed`, `RelayOffline`, `Unsupported` (relay too old), `WrongLm`, `SeatTaken`,
+`SeatHeld`, `LmFull`, `Timeout`, `NotAllowed`, `Invalid`.
+
+**Compatibility.** The relay adds `caps: "seat1"` to JOIN and the hub adds `seatControl: true` to its join
+reply; both are JSON fields older versions ignore. The hub sends seat commands only to relays with the cap,
+and the relay sends seat reports only to hubs that said `seatControl`, so a new relay on an old hub (or the
+other way round) never sends a message type the other side would drop the connection for.
