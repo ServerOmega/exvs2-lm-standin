@@ -184,6 +184,23 @@ through that cab's LM state and drops the replies, so a hub that restarted mid-s
 the cab id, status and that a card is in, without the cab rebooting. Resync does not fan out
 to other cabs; they already saw those updates before the restart.
 
+**Seats held for a dropped relay (0.3.2).** When a relay's connection ends (crash, network blip,
+tunnel stall), the hub keeps its cabs' seats for `SeatHoldMs` (60 s). Only the same relay name with
+the same cab address can take a held seat back (keeping its "since" time); everyone else sees it as
+taken ("r4 (reconnecting)" in the seat map) and the LM counts it as used. A relay that reconnects
+before the hub noticed the old connection died replaces its own stale entries instead of being
+refused by itself. Found in the VPS stress round: without this, a relay restarted 10 s after a crash
+lost a seat to another home's waiting cab.
+
+**After a reconnect, seated cabs first (0.3.2).** Cabs the hub had refused stay local on reconnect
+and ask again on the retry timer, so after a hub restart the cabs that were seated get their seats
+back first instead of racing a refused cab for them.
+
+**In-flight messages when the hub dies (0.3.2).** Messages sent to the hub but not answered when
+the tunnel drops are answered by the built-in LM right away (or queued with `--no-fallback`),
+instead of each cab waiting for its own retry. In the stress round every tunneled cab lost one boot
+step per hub kill before this.
+
 **Refused cabs ask again (0.3.2).** A cab the hub refused (LM full, seat taken on a shared LM)
 is answered locally, and the relay asks the hub for its seat again every `JoinRetryMs` (30 s).
 The warning is printed once per reason; when the hub takes the cab back the relay logs

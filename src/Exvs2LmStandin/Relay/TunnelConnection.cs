@@ -81,7 +81,7 @@ public sealed class TunnelConnection : IAsyncDisposable
     }
 
     /// <summary>Printable relay id for logs (control characters removed).</summary>
-    public static string Safe(string s) => new(s.Where(ch => !char.IsControl(ch)).Take(64).ToArray());
+    public static string Safe(string s, int max = 64) => new(s.Where(ch => !char.IsControl(ch)).Take(max).ToArray());
 
     public async Task SendAsync(TunnelMessage m, CancellationToken ct)
     {

@@ -295,7 +295,7 @@ public class MultiLmEndToEndTests
         public bool Logged(string part) { lock (Log) return Log.Any(l => l.Contains(part)); }
         public string All() { lock (Log) return string.Join("\n", Log); }
 
-        public async Task<RelayNode> Relay(string lanIp, string? lm = null, string? code = null, string id = "home-a", bool waitJoin = true, SeatConflictPolicy seat = SeatConflictPolicy.Keep, int retryMs = 60_000)
+        public async Task<RelayNode> Relay(string lanIp, string? lm = null, string? code = null, string id = "home-a", bool waitJoin = true, SeatConflictPolicy seat = SeatConflictPolicy.Keep, int retryMs = 60_000, int joinWaitMs = 5000)
         {
             var r = new RelayNode(new RelayOptions
             {
@@ -306,7 +306,7 @@ public class MultiLmEndToEndTests
             r.Start();
             Relays.Add(r);
             var sw = Stopwatch.StartNew();
-            while (sw.ElapsedMilliseconds < 5000 && (waitJoin ? r.JoinedLm is null : r.LastJoinError is null)) await Task.Delay(10);
+            while (sw.ElapsedMilliseconds < joinWaitMs && (waitJoin ? r.JoinedLm is null : r.LastJoinError is null)) await Task.Delay(10);
             if (waitJoin) Assert.True(r.JoinedLm is not null, All());
             return r;
         }
@@ -318,13 +318,13 @@ public class MultiLmEndToEndTests
         }
     }
 
-    static Rig Start(LmCatalog catalog, Func<string, IReadOnlySet<string>?>? allowed = null)
+    static Rig Start(LmCatalog catalog, Func<string, IReadOnlySet<string>?>? allowed = null, int holdMs = 60_000, int injectRttMs = 0)
     {
         var rig = new Rig { Hub = null!, HubOptions = null! };
         rig.HubOptions = new HubOptions
         {
             Listen = new IPEndPoint(IPAddress.Loopback, 0), TokenFor = _ => TokBytes, AllowedLmsFor = allowed ?? (_ => null),
-            Catalog = catalog, Info = rig.L, Debug = rig.L,
+            Catalog = catalog, Info = rig.L, Debug = rig.L, SeatHoldMs = holdMs, InjectRttMs = injectRttMs,
         };
         rig.Hub = new HubServer(rig.HubOptions);
         rig.Hub.Start();
@@ -596,7 +596,7 @@ public class MultiLmEndToEndTests
     public async Task RefusedCab_AsksAgain_GetsSeatOnceFreed_WarnsOnce()
     {
         var net = NextIp();
-        await using var rig = Start(Catalog(LmSharing.SharedExperimental));
+        await using var rig = Start(Catalog(LmSharing.SharedExperimental), holdMs: 500);
         var ra = await rig.Relay(net + "2", lm: "casual", id: "home-a");
         var rb = await rig.Relay(net + "3", lm: "casual", id: "home-b", retryMs: 1000);
         await using var a = await Cab(ra, net + "2", net + "21", 4);
@@ -619,5 +619,86 @@ public class MultiLmEndToEndTests
         var sw = Stopwatch.StartNew();
         while (sw.ElapsedMilliseconds < ms) { if (await cond()) return true; await Task.Delay(200); }
         return await cond();
+    }
+
+    [Fact]
+    public async Task DroppedRelay_SeatsHeld_OthersRefused_SameRelayGetsThemBack()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog(LmSharing.SharedExperimental, casualMax: 2));
+        var ra = await rig.Relay(net + "2", lm: "casual", id: "home-a");
+        var rb = await rig.Relay(net + "3", lm: "casual", id: "home-b");
+        var a = await Cab(ra, net + "2", net + "21", 4);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1));
+
+        await a.DisposeAsync(); await ra.DisposeAsync(); rig.Relays.Remove(ra);   // home-a crashes
+        Assert.True(await Until(() => rig.Hub.HeldOn("casual") == 1), rig.All());
+        Assert.True(rig.Logged("relay 'home-a' dropped: holding its 1 seat(s) on LM 'casual'"), rig.All());
+        var seat = (await RelayNode.ListLmsAsync("127.0.0.1", rig.Hub.Port, "x", TokBytes, CancellationToken.None)).Single(l => l.Id == "casual").Seats!.Single();
+        Assert.Equal(4, seat.Seat); Assert.Equal("home-a (reconnecting)", seat.Relay);
+
+        await using var b = await Cab(rb, net + "3", net + "31", 4);   // someone else on seat 4 meanwhile
+        Assert.True(await Until(() => rig.Logged("is held for a cab on 'home-a'")), rig.All());
+        Assert.Equal(0, rig.Hub.CabsOn("casual"));
+
+        var ra2 = await rig.Relay(net + "2", lm: "casual", id: "home-a");   // home-a is back, same cab
+        await using var a2 = await Cab(ra2, net + "2", net + "21", 4);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1 && rig.Hub.HeldOn("casual") == 0), rig.All());
+        var back = (await RelayNode.ListLmsAsync("127.0.0.1", rig.Hub.Port, "x", TokBytes, CancellationToken.None)).Single(l => l.Id == "casual").Seats!.Single();
+        Assert.Equal("home-a", back.Relay);
+        Assert.Equal(seat.SinceUtc, back.SinceUtc);   // same seat, same "since"
+    }
+
+    [Fact]
+    public async Task HeldSeat_Expires_ThenOthersMayTakeIt()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog(casualMax: 1), holdMs: 700);
+        var ra = await rig.Relay(net + "2", lm: "casual", id: "home-a");
+        var a = await Cab(ra, net + "2", net + "21", 1);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1));
+        await a.DisposeAsync(); await ra.DisposeAsync(); rig.Relays.Remove(ra);
+        Assert.True(await Until(() => rig.Hub.HeldOn("casual") == 1), rig.All());
+        var early = await rig.Relay(net + "3", lm: "casual", id: "home-b", waitJoin: false);  // LM full while held
+        Assert.Contains("full", early.LastJoinError);
+        Assert.True(await Until(() => rig.Hub.HeldOn("casual") == 0, 3000));
+        var late = await rig.Relay(net + "4", lm: "casual", id: "home-c");
+        Assert.Equal("casual", late.JoinedLm);
+    }
+
+    [Fact]
+    public async Task HubDiesWithMessagesInFlight_RelayAnswersThemLocally()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog(), injectRttMs: 8000);   // the hub takes 8 s to answer anything
+        var r = await rig.Relay(net + "1", lm: "casual", joinWaitMs: 9500);
+        var c = new SimCab(new IPEndPoint(IPAddress.Parse(net + "1"), r.SessionPort), new IPEndPoint(IPAddress.Parse(net + "11"), 48002));
+        await using var _ = c;
+        await c.ConnectAsync();
+        await c.SendAsync(0, Hello);                       // goes to the slow hub
+        await Task.Delay(1000);
+        await rig.Hub.DisposeAsync();                      // hub dies before answering
+        Assert.Single(await c.WaitFor(1, 5000));           // answered by the relay instead of waiting for the cab's timeout
+        Assert.True(await Until(() => rig.Logged("unanswered messages locally after the hub connection dropped")), rig.All());
+        rig.Hub = new HubServer(rig.HubOptions);           // so DisposeAsync has something to stop
+    }
+
+    [Fact]
+    public async Task HubRestart_SeatedCabsComeBackFirst_RefusedOnesWaitForRetry()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog(LmSharing.SharedExperimental), holdMs: 0);
+        var ra = await rig.Relay(net + "2", lm: "casual", id: "home-a");
+        var rb = await rig.Relay(net + "3", lm: "casual", id: "home-b", retryMs: 60_000);
+        await using var a = await Cab(ra, net + "2", net + "21", 4);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1));
+        await using var b = await Cab(rb, net + "3", net + "31", 4);           // refused: home-a holds seat 4
+        Assert.True(await Until(() => rig.Logged("no seat (seat 4")), rig.All());
+        await rig.RestartHub();
+        // Whichever relay reconnects first, the refused cab does not re-claim seat 4 on reconnect.
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1, 15_000), rig.All());
+        await Task.Delay(1500);
+        var seat = (await RelayNode.ListLmsAsync("127.0.0.1", rig.Hub.Port, "x", TokBytes, CancellationToken.None)).Single(l => l.Id == "casual").Seats!.Single();
+        Assert.Equal("home-a", seat.Relay);
     }
 }

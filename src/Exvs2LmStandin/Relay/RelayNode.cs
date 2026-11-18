@@ -419,6 +419,7 @@ public sealed class RelayNode : IAsyncDisposable
         var backoff = new[] { 1000, 2000, 5000, 10000 };
         var attempt = 0;
         var announcedDown = false;
+        string? lastDownReason = null;
         while (!_cts.IsCancellationRequested)
         {
             TcpClient? tcp = null;
@@ -432,7 +433,7 @@ public sealed class RelayNode : IAsyncDisposable
                     await tcp.ConnectAsync(_o.HubHost, _o.HubPort, c.Token);
                     conn = await TunnelConnection.ConnectAsClientAsync(tcp.GetStream(), _o.RelayId, _o.Token, c.Token);
                     var joined = await JoinAsync(conn, _o.Lm, _o.LmCode, c.Token);
-                    if (!joined.Ok) throw new LmJoinException(joined.Error ?? "refused");
+                    if (!joined.Ok) throw new LmJoinException(TunnelConnection.Safe(joined.Error ?? "refused", 240));
                     JoinedLm = joined.Lm;
                     JoinedLmName = joined.Name;
                     LastJoinError = null;
@@ -445,8 +446,10 @@ public sealed class RelayNode : IAsyncDisposable
                 lock (_lock)
                 {
                     var resynced = 0;
-                    foreach (var cab in _byKey.Values) { cab.Refused = false; cab.Retrying = false; cab.RefusedWhy = null; cab.Unanswered.Clear(); }
-                    foreach (var cab in _byKey.Values)
+                    // Cabs the hub had refused stay local for now and ask again on the retry timer, so after a
+                    // hub restart the cabs that were seated get their seats back first (no race for a seat).
+                    foreach (var cab in _byKey.Values) { cab.Retrying = false; cab.Unanswered.Clear(); }
+                    foreach (var cab in _byKey.Values.Where(c => !c.Refused))
                     {
                         // The hub may be new (restart) or may have dropped us: tell it who each cab is and
                         // what it last said (boot, terminal, status, card), so its state matches the cab's.
@@ -476,14 +479,32 @@ public sealed class RelayNode : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                if (!announcedDown || ex is TunnelAuthException)
+                var what = Describe(ex);
+                if (!announcedDown || (ex is TunnelAuthException && what != lastDownReason))
                     _o.Warn($"hub {_o.HubHost}:{_o.HubPort} unavailable: {Describe(ex)}{(_o.LocalFallback ? "; answering cabs locally until it is back" : "")}");
                 announcedDown = true;
+                lastDownReason = what;
             }
             finally
             {
                 JoinedLm = null; JoinedLmName = null;
-                lock (_lock) { if (ReferenceEquals(_tunnel, conn)) _tunnel = null; }
+                var orphans = new List<(RelayCab Cab, List<byte[]> Sends)>();
+                lock (_lock)
+                {
+                    if (ReferenceEquals(_tunnel, conn)) _tunnel = null;
+                    // Messages the dead hub never answered: answer them here instead of letting each cab
+                    // wait for its own retry timeout.
+                    foreach (var cab in _byKey.Values.Where(c => c.Unanswered.Count > 0))
+                    {
+                        var sends = new List<byte[]>();
+                        if (_o.LocalFallback) foreach (var (k, p) in cab.Unanswered) sends.AddRange(AnswerLocally(cab, k, p));
+                        else foreach (var (k, p) in cab.Unanswered) if (_pending.Count < 512) _pending.Add((cab.Key, k, p));
+                        cab.Unanswered.Clear();
+                        if (sends.Count > 0) orphans.Add((cab, sends));
+                    }
+                }
+                if (orphans.Count > 0) _o.Info($"answered {orphans.Count} cab(s)' unanswered messages locally after the hub connection dropped");
+                foreach (var (cab, sends) in orphans) foreach (var d in sends) { try { await SendUdp(d, cab.Link.Peer); } catch { } }
                 LastRttMs = null;
                 if (conn is not null) await conn.DisposeAsync();
                 tcp?.Dispose();
@@ -569,7 +590,7 @@ public sealed class RelayNode : IAsyncDisposable
                     else cab.RefusedWhy = why;
                 }
                 if (why is not null)
-                    _o.Warn($"hub gave cab {cab.Link.Peer.Address} no seat ({TunnelConnection.Safe(why)}); answering it locally and asking again every {_o.JoinRetryMs / 1000} s");
+                    _o.Warn($"hub gave cab {cab.Link.Peer.Address} no seat ({TunnelConnection.Safe(why, 240)}); answering it locally and asking again every {_o.JoinRetryMs / 1000} s");
                 foreach (var d in sends) await SendUdp(d, cab.Link.Peer);
                 break;
             }

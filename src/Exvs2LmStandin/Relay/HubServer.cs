@@ -19,6 +19,9 @@ public sealed class HubOptions
     public int MaxRelays { get; init; } = 64;
     public int MaxCabsPerRelay { get; init; } = 16;
     public int AuthTimeoutMs { get; init; } = 10_000;
+    /// <summary>A relay that drops (crash, network blip, tunnel stall) keeps its cabs' seats this long,
+    /// so the same relay coming back gets them again and nobody else takes them meanwhile.</summary>
+    public int SeatHoldMs { get; init; } = 60_000;
     /// <summary>Test aid: extra round-trip time added on the hub (half each way).</summary>
     public int InjectRttMs { get; init; }
     public int InjectJitterMs { get; init; }
@@ -66,6 +69,9 @@ public sealed class HubServer : IAsyncDisposable
     public int RelayCount => _relays.Count;
     public int CabCount => _relays.Values.Sum(r => r.Cabs.Count);
     public int CabsOn(string lmId) { var lm = _lms[lmId]; lock (lm.Gate) return lm.Cabs.Count; }
+    /// <summary>Seats held for relays that dropped and may come back (test aid).</summary>
+    public int HeldOn(string lmId) { var lm = _lms[lmId]; lock (lm.Gate) { Prune(lm); return lm.Held.Count; } }
+    private long NowMs => Environment.TickCount64;
 
     public void Start()
     {
@@ -129,7 +135,7 @@ public sealed class HubServer : IAsyncDisposable
         {
             _relays.TryRemove(id, out _);
             session.Closed = true;
-            Leave(session);
+            Leave(session, holdSeats: !_cts.IsCancellationRequested);
             if (session.Announced) _o.Info($"relay '{name}' disconnected");
             else if (session.Listed) _o.Info($"relay '{name}' listed LMs from {remote}");
             else _o.Info($"relay '{name}' connected from {remote} and left without joining");
@@ -138,7 +144,7 @@ public sealed class HubServer : IAsyncDisposable
         }
     }
 
-    private sealed class HubCab(ushort key, IPAddress ip, ushort port, LmApplication app, RelaySession session)
+    private sealed class HubCab(ushort key, IPAddress ip, ushort port, LmApplication app, RelaySession session, DateTime? since = null)
     {
         public ushort Key { get; } = key;
         public IPAddress Ip { get; } = ip;
@@ -147,8 +153,11 @@ public sealed class HubServer : IAsyncDisposable
         public RelaySession Session { get; } = session;
         /// <summary>The cab's own seat 1-16 (session port 48000 + seat), null for other ports.</summary>
         public int? Seat { get; } = Exvs2LmStandin.Session.SeatGuard.SeatOf(port);
-        public DateTime SinceUtc { get; } = DateTime.UtcNow;
+        public DateTime SinceUtc { get; } = since ?? DateTime.UtcNow;
     }
+
+    /// <summary>A seat kept for a cab whose relay dropped; only that relay (same name, same cab address) can take it back.</summary>
+    private sealed record HeldSeat(string Relay, IPAddress Ip, ushort Port, int? Seat, DateTime SinceUtc, long UntilMs);
 
     private sealed class LmRuntime(LmDefinition def)
     {
@@ -157,7 +166,12 @@ public sealed class HubServer : IAsyncDisposable
         /// <summary>Every cab on this LM (all relays). Count = seats used.</summary>
         public List<HubCab> Cabs { get; } = new();
         public HashSet<RelaySession> Relays { get; } = new();
+        public List<HeldSeat> Held { get; } = new();
+        /// <summary>Seats in use: live cabs plus seats held for dropped relays.</summary>
+        public int Used => Cabs.Count + Held.Count;
     }
+
+    private void Prune(LmRuntime lm) => lm.Held.RemoveAll(h => h.UntilMs <= NowMs); // under lm.Gate
 
     private sealed class RelaySession(string name, TunnelConnection conn, DelayLine outLine, IReadOnlySet<string>? allowed, CancellationToken ct)
     {
@@ -247,9 +261,11 @@ public sealed class HubServer : IAsyncDisposable
             else if (!lm.Def.Public) continue;
             lock (lm.Gate)
             {
-                var seats = lm.Cabs.OrderBy(c => c.Seat ?? 99).ThenBy(c => c.Session.Name)
-                    .Select(c => new SeatInfo(c.Seat, c.Session.Name, c.SinceUtc)).ToList();
-                list.Add(new LmListing(lm.Def.Id, lm.Def.Name, lm.Def.Description, lm.Cabs.Count, Math.Max(0, lm.Def.MaxCabs - lm.Cabs.Count),
+                Prune(lm);
+                var seats = lm.Cabs.Select(c => new SeatInfo(c.Seat, c.Session.Name, c.SinceUtc))
+                    .Concat(lm.Held.Select(h => new SeatInfo(h.Seat, h.Relay + " (reconnecting)", h.SinceUtc)))
+                    .OrderBy(x => x.Seat ?? 99).ThenBy(x => x.Relay).ToList();
+                list.Add(new LmListing(lm.Def.Id, lm.Def.Name, lm.Def.Description, lm.Used, Math.Max(0, lm.Def.MaxCabs - lm.Used),
                     lm.Def.MaxCabs, lm.Relays.Count, lm.Def.Sharing == LmSharing.SharedExperimental, lm.Def.Id == _o.Catalog.DefaultId, seats));
             }
         }
@@ -269,7 +285,12 @@ public sealed class HubServer : IAsyncDisposable
         else if (!lm.Def.CodeMatches(req.Code)) error = $"no LM called '{TunnelConnection.Safe(wanted)}' on this hub (or wrong join code)";
         else
         {
-            lock (lm.Gate) if (lm.Cabs.Count >= lm.Def.MaxCabs && !lm.Relays.Contains(s)) error = $"LM '{lm.Def.Id}' is full ({lm.Def.MaxCabs} cabs)";
+            lock (lm.Gate)
+            {
+                Prune(lm);
+                var others = lm.Cabs.Count + lm.Held.Count(h => h.Relay != s.Name); // its own held seats are waiting for it
+                if (others >= lm.Def.MaxCabs && !lm.Relays.Contains(s)) error = $"LM '{lm.Def.Id}' is full ({lm.Def.MaxCabs} cabs)";
+            }
         }
 
         if (error is not null)
@@ -289,11 +310,18 @@ public sealed class HubServer : IAsyncDisposable
     }
 
     /// <summary>Drops the relay's cabs from its LM (seats freed) and the relay from the LM.</summary>
-    private void Leave(RelaySession s)
+    private void Leave(RelaySession s, bool holdSeats = false)
     {
-        foreach (var key in s.Cabs.Keys.ToList())
-            if (s.Cabs.TryRemove(key, out var c)) FreeSeat(c);
         var lm = s.Lm;
+        var held = 0;
+        foreach (var key in s.Cabs.Keys.ToList())
+        {
+            if (!s.Cabs.TryRemove(key, out var c)) continue;
+            FreeSeat(c);
+            if (holdSeats && lm is not null && _o.SeatHoldMs > 0)
+                lock (lm.Gate) { lm.Held.Add(new HeldSeat(s.Name, c.Ip, c.Port, c.Seat, c.SinceUtc, NowMs + _o.SeatHoldMs)); held++; }
+        }
+        if (held > 0) _o.Info($"relay '{s.Name}' dropped: holding its {held} seat(s) on LM '{lm!.Def.Id}' for {_o.SeatHoldMs / 1000} s");
         if (lm is null) return;
         lock (lm.Gate) lm.Relays.Remove(s);
         s.Lm = null;
@@ -321,10 +349,33 @@ public sealed class HubServer : IAsyncDisposable
         if (s.Cabs.Count >= _o.MaxCabsPerRelay) { Refuse("too many cabs on this relay"); return; }
 
         var shared = lm.Def.Sharing == LmSharing.SharedExperimental;
-        var cab = new HubCab(m.Key, m.Address!, m.Port, new LmApplication(s.LanIp, 48000, lm.Def.Serial ?? _o.Serial, _o.Now), s);
+        HeldSeat? mine;
+        lock (lm.Gate)
+        {
+            Prune(lm);
+            mine = lm.Held.FirstOrDefault(h => h.Relay == s.Name && h.Ip.Equals(m.Address) && h.Port == m.Port);
+            if (mine is not null) lm.Held.Remove(mine); // back from a drop: same seat, same "since"
+        }
+        var cab = new HubCab(m.Key, m.Address!, m.Port, new LmApplication(s.LanIp, 48000, lm.Def.Serial ?? _o.Serial, _o.Now), s, mine?.SinceUtc);
         HubCab? evicted = null;
         lock (lm.Gate)
         {
+            // The same relay reconnected before the hub noticed its old connection died (tunnel stall):
+            // the old entry for this very cab is stale, so it gives way instead of blocking its own seat.
+            var stale = lm.Cabs.FirstOrDefault(c => !ReferenceEquals(c.Session, s) && c.Session.Name == s.Name && c.Ip.Equals(cab.Ip) && c.Port == cab.Port);
+            if (stale is not null)
+            {
+                lm.Cabs.Remove(stale);
+                stale.Session.Cabs.TryRemove(stale.Key, out _);
+                _o.Debug($"relay '{s.Name}': cab {m.Key} replaces its own stale entry from an older connection");
+            }
+            var heldBy = shared && cab.Seat is int hs ? lm.Held.FirstOrDefault(h => h.Seat == hs && h.Relay != s.Name) : null;
+            if (heldBy is not null)
+            {
+                Refuse($"seat {cab.Seat} on shared LM '{lm.Def.Id}' is held for a cab on '{heldBy.Relay}' that dropped and may come back (up to {_o.SeatHoldMs / 1000} s)");
+                if (mine is not null) lm.Held.Add(mine);
+                return;
+            }
             // One store across relays: a second cab with the same seat number would collide in every
             // cab's terminal table. Same relay = its own LAN, where the relay already guards the seat.
             var holder = shared && cab.Seat is int seat ? lm.Cabs.FirstOrDefault(c => c.Seat == seat && !ReferenceEquals(c.Session, s)) : null;
@@ -334,7 +385,7 @@ public sealed class HubServer : IAsyncDisposable
                 return;
             }
             if (holder is not null) { lm.Cabs.Remove(holder); evicted = holder; }
-            if (lm.Cabs.Count >= lm.Def.MaxCabs) { Refuse($"LM '{lm.Def.Id}' is full ({lm.Def.MaxCabs} cabs)"); if (evicted is not null) lm.Cabs.Add(evicted); return; }
+            if (lm.Used >= lm.Def.MaxCabs) { Refuse($"LM '{lm.Def.Id}' is full ({lm.Def.MaxCabs} cabs)"); if (evicted is not null) lm.Cabs.Add(evicted); return; }
             lm.Cabs.Add(cab);
         }
         if (evicted is not null && evicted.Session.Cabs.TryRemove(evicted.Key, out _))

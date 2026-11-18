@@ -35,7 +35,10 @@ Linux version and a friendlier, game-style console.
   frees up (warned once per reason). `--lms-file` rejects unknown keys and accepts `"public": false`
   (it used to be ignored, leaving the LM public). `relay-token --out` no longer writes a token to a
   file named `--out`. The relay's seat warning shows local time. The hub logs list-only connections
-  as one line.
+  as one line. A dropped relay's seats are held 60 s for it (others can't grab them during a blip);
+  after a reconnect, seated cabs come back before refused ones; messages in flight when the hub
+  dies are answered locally at once; "hub unavailable" isn't repeated every 10 s; refusal reasons
+  are no longer cut at 64 characters.
 - **Relay 0.3.1-test: named LMs and seats.** The hub can host several named LMs (`--lms-file`):
   public or private with a join code, max cabs, group, serial, and isolated or
   shared-experimental sharing. Relays pick one with `--lm` / `--lm-code-file`, and
