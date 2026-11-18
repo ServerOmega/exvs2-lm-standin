@@ -12,11 +12,16 @@ public sealed class SeatChangeOptions
     public bool AllowSeatChange { get; init; }
     /// <summary>The cab's testmode_pcb.json, its game folder, or null (not configured).</summary>
     public string? PcbConfigPath { get; init; }
+    /// <summary>Pair code: proves a web request comes from a card paired with THIS relay (the code is shown only on this
+    /// relay's console / in its file). Null: every set and status is refused. Never logged by the hub.</summary>
+    public string? PairCode { get; init; }
+    /// <summary>Where the pair code is kept (from the config file), or null for the default next to the token file.</summary>
+    public string? PairCodeFile { get; init; }
 
     /// <summary>Relay config JSON <c>{"allowSeatChange":true,"pcbConfigPath":"..."}</c> (null = none), then the flags win.</summary>
     public static SeatChangeOptions From(string? configJson, bool? allowFlag, string? pcbFlag)
     {
-        bool allow = false; string? pcb = null;
+        bool allow = false; string? pcb = null, pairFile = null;
         if (configJson is not null)
         {
             using var doc = System.Text.Json.JsonDocument.Parse(configJson, new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true });
@@ -25,11 +30,55 @@ public sealed class SeatChangeOptions
             {
                 if (p.Name.Equals("allowSeatChange", StringComparison.OrdinalIgnoreCase)) allow = p.Value.ValueKind == System.Text.Json.JsonValueKind.True;
                 else if (p.Name.Equals("pcbConfigPath", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == System.Text.Json.JsonValueKind.String) pcb = p.Value.GetString();
+                else if (p.Name.Equals("pairCodeFile", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == System.Text.Json.JsonValueKind.String) pairFile = p.Value.GetString();
             }
         }
         if (allowFlag is bool f) allow = f;
         if (pcbFlag is not null) pcb = pcbFlag;
-        return new SeatChangeOptions { AllowSeatChange = allow, PcbConfigPath = string.IsNullOrWhiteSpace(pcb) ? null : pcb };
+        return new SeatChangeOptions { AllowSeatChange = allow, PcbConfigPath = string.IsNullOrWhiteSpace(pcb) ? null : pcb, PairCodeFile = string.IsNullOrWhiteSpace(pairFile) ? null : pairFile };
+    }
+
+    public SeatChangeOptions WithPairCode(string? code) => new() { AllowSeatChange = AllowSeatChange, PcbConfigPath = PcbConfigPath, PairCodeFile = PairCodeFile, PairCode = code };
+}
+
+/// <summary>The relay's pair code: 8 characters (no 0/O/1/I), shown as XXXX-XXXX, kept in a user-only file.</summary>
+public static class SeatPairCode
+{
+    private const string Alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+    public static string New()
+    {
+        var b = System.Security.Cryptography.RandomNumberGenerator.GetBytes(8);
+        var c = new char[8];
+        for (var i = 0; i < 8; i++) c[i] = Alphabet[b[i] % Alphabet.Length];
+        return new string(c);
+    }
+
+    /// <summary>Upper case, no spaces or dashes: "k7m2-q9xd" and "K7M2Q9XD" are the same code.</summary>
+    public static string Normalize(string? s) => new((s ?? "").Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+
+    public static string Show(string code) => code.Length == 8 ? code[..4] + "-" + code[4..] : code;
+
+    public static bool Matches(string? expected, string? given)
+    {
+        if (string.IsNullOrEmpty(expected)) return false;
+        var a = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Normalize(expected)));
+        var b = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Normalize(given)));
+        return System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(a, b) && Normalize(given).Length > 0;
+    }
+
+    /// <summary>Reads the code from <paramref name="path"/>, or makes a new one there (user-only on Linux).</summary>
+    public static string LoadOrCreate(string path)
+    {
+        if (File.Exists(path))
+        {
+            var t = Normalize(File.ReadAllText(path));
+            if (t.Length >= 6) return t;
+        }
+        var code = New();
+        File.WriteAllText(path, Show(code) + Environment.NewLine);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        return code;
     }
 }
 
@@ -47,7 +96,8 @@ public sealed record SeatReport(
 public sealed record SeatCommand(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("op")] string Op,
-    [property: JsonPropertyName("seat")] int? Seat);
+    [property: JsonPropertyName("seat")] int? Seat,
+    [property: JsonPropertyName("code")] string? Code = null);
 
 /// <summary>Status words shared by relay, hub, CLI and web.</summary>
 public static class SeatStatus
@@ -56,6 +106,7 @@ public static class SeatStatus
     public const string Status = "Status";       // answer to a status op
     public const string Off = "SeatChangeOff";   // relay setting is off
     public const string NotConfigured = "NotConfigured";
+    public const string PairCodeWrong = "PairCodeWrong"; // the web pairing's code is not this relay's
     public const string CabRunning = "CabRunning";
     public const string BadFile = "BadFile";
     public const string BadSeat = "BadSeat";
@@ -164,7 +215,14 @@ public sealed class SeatChanger(SeatChangeOptions options, ICabRunningCheck runn
     public SeatReport Handle(SeatCommand cmd)
     {
         lock (_gate)
+        {
+            // Off: say so (no code needed to learn that). On: nothing about the cab without this relay's pair code.
+            if (Options.AllowSeatChange && !SeatPairCode.Matches(Options.PairCode, cmd.Code))
+                return new(cmd.Id, SeatStatus.PairCodeWrong, "the pair code doesn't match this relay's; pair again with the code shown in the relay", true, false, null, false);
+            if (!Options.AllowSeatChange && cmd.Op != "set")
+                return new(cmd.Id, SeatStatus.Status, "seat change is off in this relay", false, false, null, false);
             return cmd.Op == "set" ? Set(cmd.Id, cmd.Seat) : Status(cmd.Id);
+        }
     }
 
     public SeatReport Status(string? id = null)

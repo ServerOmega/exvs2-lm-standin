@@ -155,12 +155,14 @@ public class SeatChangerTests
         public string? Running(string? gameRoot, int? seat) => Why;
     }
 
+    const string Code = "K7M2Q9XD";
+
     static (SeatChanger C, string File, FakeRunning Run) Make(bool allow, int seat = 3, string? running = null, bool configured = true)
     {
         var dir = FakePcb.TempDir();
         var f = FakePcb.Write(dir, FakePcb.Bytes(seat));
         var run = new FakeRunning(running);
-        return (new SeatChanger(new SeatChangeOptions { AllowSeatChange = allow, PcbConfigPath = configured ? dir : null }, run), f, run);
+        return (new SeatChanger(new SeatChangeOptions { AllowSeatChange = allow, PcbConfigPath = configured ? dir : null, PairCode = Code }, run), f, run);
     }
 
     [Fact]
@@ -168,13 +170,13 @@ public class SeatChangerTests
     {
         var (c, f, _) = Make(allow: false);
         var before = File.ReadAllBytes(f);
-        var r = c.Handle(new SeatCommand("1", "set", 15));
+        var r = c.Handle(new SeatCommand("1", "set", 15, Code));
         Assert.Equal(SeatStatus.Off, r.Status);
         Assert.Equal(before, File.ReadAllBytes(f));
-        var st = c.Handle(new SeatCommand("2", "status", null));
+        var st = c.Handle(new SeatCommand("2", "status", null, Code));
         Assert.Equal(SeatStatus.Status, st.Status);
         Assert.False(st.Allow);
-        Assert.Equal(3, st.CabSeat);
+        Assert.Null(st.CabSeat);   // off: nothing about the cab is reported
         Assert.Equal("2", st.Id);
     }
 
@@ -182,10 +184,10 @@ public class SeatChangerTests
     public void NotConfigured_IsSaid()
     {
         var (c, _, _) = Make(allow: true, configured: false);
-        Assert.Equal(SeatStatus.NotConfigured, c.Handle(new SeatCommand("1", "set", 15)).Status);
+        Assert.Equal(SeatStatus.NotConfigured, c.Handle(new SeatCommand("1", "set", 15, Code)).Status);
         Assert.False(c.Status().Configured);
-        var missing = new SeatChanger(new SeatChangeOptions { AllowSeatChange = true, PcbConfigPath = Path.Combine(FakePcb.TempDir(), "none") }, new FakeRunning(null));
-        Assert.Equal(SeatStatus.NotConfigured, missing.Handle(new SeatCommand("1", "set", 15)).Status);
+        var missing = new SeatChanger(new SeatChangeOptions { AllowSeatChange = true, PcbConfigPath = Path.Combine(FakePcb.TempDir(), "none"), PairCode = Code }, new FakeRunning(null));
+        Assert.Equal(SeatStatus.NotConfigured, missing.Handle(new SeatCommand("1", "set", 15, Code)).Status);
     }
 
     [Fact]
@@ -193,7 +195,7 @@ public class SeatChangerTests
     {
         var (c, f, _) = Make(allow: true, running: "the game (vsac29_Release) is running");
         var before = File.ReadAllBytes(f);
-        var r = c.Handle(new SeatCommand("1", "set", 15));
+        var r = c.Handle(new SeatCommand("1", "set", 15, Code));
         Assert.Equal(SeatStatus.CabRunning, r.Status);
         Assert.True(r.CabRunning);
         Assert.Equal(3, r.CabSeat);
@@ -204,13 +206,13 @@ public class SeatChangerTests
     public void Allowed_Closed_Sets_ThenSameSeatIsOk()
     {
         var (c, f, run) = Make(allow: true);
-        var r = c.Handle(new SeatCommand("1", "set", 15));
+        var r = c.Handle(new SeatCommand("1", "set", 15, Code));
         Assert.Equal(SeatStatus.Ok, r.Status);
         Assert.Equal(15, r.CabSeat);
         Assert.Equal(15, PcbSeatFile.Read(f).Seat);
         run.Why = "running";   // already on that seat: fine even while running, nothing written
-        Assert.Equal(SeatStatus.Ok, c.Handle(new SeatCommand("2", "set", 15)).Status);
-        Assert.Equal(SeatStatus.BadSeat, c.Handle(new SeatCommand("3", "set", 0)).Status);
+        Assert.Equal(SeatStatus.Ok, c.Handle(new SeatCommand("2", "set", 15, Code)).Status);
+        Assert.Equal(SeatStatus.BadSeat, c.Handle(new SeatCommand("3", "set", 0, Code)).Status);
     }
 
     [Fact]
@@ -218,9 +220,40 @@ public class SeatChangerTests
     {
         var dir = FakePcb.TempDir();
         var f = FakePcb.Write(dir, new byte[] { 1, 2, 3, 4 });
-        var c = new SeatChanger(new SeatChangeOptions { AllowSeatChange = true, PcbConfigPath = f }, new FakeRunning(null));
-        Assert.Equal(SeatStatus.BadFile, c.Handle(new SeatCommand("1", "set", 5)).Status);
+        var c = new SeatChanger(new SeatChangeOptions { AllowSeatChange = true, PcbConfigPath = f, PairCode = Code }, new FakeRunning(null));
+        Assert.Equal(SeatStatus.BadFile, c.Handle(new SeatCommand("1", "set", 5, Code)).Status);
         Assert.Equal(new byte[] { 1, 2, 3, 4 }, File.ReadAllBytes(f));
+    }
+
+    [Fact]
+    public void WrongOrMissingPairCode_RefusesSetAndStatus_FileUntouched()
+    {
+        var (c, f, _) = Make(allow: true);
+        var before = File.ReadAllBytes(f);
+        foreach (var code in new string?[] { null, "", "AAAA-BBBB", "K7M2Q9X" })
+        {
+            Assert.Equal(SeatStatus.PairCodeWrong, c.Handle(new SeatCommand("1", "set", 15, code)).Status);
+            var st = c.Handle(new SeatCommand("2", "status", null, code));
+            Assert.Equal(SeatStatus.PairCodeWrong, st.Status);
+            Assert.Null(st.CabSeat);
+        }
+        Assert.Equal(before, File.ReadAllBytes(f));
+        Assert.Equal(SeatStatus.Ok, c.Handle(new SeatCommand("3", "set", 15, "k7m2-q9xd")).Status); // same code, typed loosely
+        var noCode = new SeatChanger(new SeatChangeOptions { AllowSeatChange = true, PcbConfigPath = Path.GetDirectoryName(Path.GetDirectoryName(f)) }, new FakeRunning(null));
+        Assert.Equal(SeatStatus.PairCodeWrong, noCode.Handle(new SeatCommand("4", "set", 2, "")).Status); // a relay without a code refuses all
+    }
+
+    [Fact]
+    public void PairCode_IsMadeOnce_ReadBack_Normalized()
+    {
+        var path = Path.Combine(FakePcb.TempDir(), "seat-pair.code");
+        var a = SeatPairCode.LoadOrCreate(path);
+        Assert.Matches("^[A-HJ-NP-Z2-9]{8}$", a);
+        Assert.Equal(a, SeatPairCode.LoadOrCreate(path));
+        Assert.Contains("-", File.ReadAllText(path));
+        Assert.True(SeatPairCode.Matches(a, SeatPairCode.Show(a).ToLowerInvariant()));
+        Assert.False(SeatPairCode.Matches(a, null));
+        Assert.False(SeatPairCode.Matches(null, a));
     }
 
     [Fact]
@@ -252,6 +285,7 @@ public class SeatChangeEndToEndTests
 {
     const string Tok = "seat-change-test-token-0123456789";
     const string CtlTok = "seat-control-test-token-9876543210";
+    const string PairCode = "ABCD2345";
     static readonly byte[] TokBytes = TunnelCrypto.TokenBytes(Tok);
     static readonly byte[] CtlBytes = TunnelCrypto.TokenBytes(CtlTok);
     static int _ipBase = 140;
@@ -282,10 +316,10 @@ public class SeatChangeEndToEndTests
             return r;
         }
 
-        public Task<SeatControlResult> Set(string relay, string lm, int seat, byte[]? token = null) =>
-            RelayNode.SeatControlAsync("127.0.0.1", Hub.Port, token ?? CtlBytes, new SeatControlRequest("set", relay, lm, seat), new CancellationTokenSource(10_000).Token);
-        public Task<SeatControlResult> Status(string relay) =>
-            RelayNode.SeatControlAsync("127.0.0.1", Hub.Port, CtlBytes, new SeatControlRequest("status", relay, null, null), new CancellationTokenSource(10_000).Token);
+        public Task<SeatControlResult> Set(string relay, string lm, int seat, byte[]? token = null, string? code = PairCode) =>
+            RelayNode.SeatControlAsync("127.0.0.1", Hub.Port, token ?? CtlBytes, new SeatControlRequest("set", relay, lm, seat, code), new CancellationTokenSource(10_000).Token);
+        public Task<SeatControlResult> Status(string relay, string? code = PairCode) =>
+            RelayNode.SeatControlAsync("127.0.0.1", Hub.Port, CtlBytes, new SeatControlRequest("status", relay, null, null, code), new CancellationTokenSource(10_000).Token);
 
         public async Task<IReadOnlyList<SeatInfo>> Seats(string lm) =>
             (await RelayNode.ListLmsAsync("127.0.0.1", Hub.Port, "x", TokBytes, CancellationToken.None)).Single(l => l.Id == lm).Seats!;
@@ -336,7 +370,7 @@ public class SeatChangeEndToEndTests
     {
         var dir = FakePcb.TempDir();
         var f = FakePcb.Write(dir, FakePcb.Bytes(seat));
-        return (new SeatChangeOptions { AllowSeatChange = allow, PcbConfigPath = dir }, f);
+        return (new SeatChangeOptions { AllowSeatChange = allow, PcbConfigPath = dir, PairCode = allow ? PairCode : null }, f);
     }
 
     [Fact]
@@ -383,10 +417,34 @@ public class SeatChangeEndToEndTests
         var st = await rig.Status("home-a");
         Assert.True(st.Ok);
         Assert.Equal(SeatStatus.Status, st.Status);
-        Assert.Equal(7, st.CabSeat);
+        Assert.Null(st.CabSeat);   // off: the relay says only that
         Assert.False(st.Allow);
-        Assert.True(st.Configured);
         Assert.Equal("casual", st.RelayLm);
+
+        var (on, _) = Pcb(9);
+        await rig.Relay(NextIp() + "2", "casual", "home-b", on);
+        var st2 = await rig.Status("home-b");
+        Assert.Equal(9, st2.CabSeat);
+        Assert.True(st2.Allow);
+        Assert.True(st2.Configured);
+        var wrong = await rig.Status("home-b", code: "ZZZZ9999");
+        Assert.Equal(SeatStatus.PairCodeWrong, wrong.Status);
+        Assert.Null(wrong.CabSeat);
+    }
+
+    [Fact]
+    public async Task WrongPairCode_ThroughTheHub_Refused_FileUntouched_NoHold_CodeNotLogged()
+    {
+        await using var rig = Start();
+        var (opts, file) = Pcb(3);
+        await rig.Relay(NextIp() + "2", "casual", "home-a", opts);
+        var r = await rig.Set("home-a", "casual", 15, code: "WRONG234");
+        Assert.Equal(SeatStatus.PairCodeWrong, r.Status);
+        Assert.Equal(3, PcbSeatFile.Read(file).Seat);
+        Assert.Equal(0, rig.Hub.HeldOn("casual"));
+        Assert.True((await rig.Set("home-a", "casual", 15)).Ok);
+        Assert.DoesNotContain(PairCode, rig.All());
+        Assert.DoesNotContain("WRONG234", rig.All());
     }
 
     [Fact]
@@ -420,7 +478,7 @@ public class SeatChangeEndToEndTests
     public async Task NotConfigured_Refused()
     {
         await using var rig = Start();
-        await rig.Relay(NextIp() + "2", "casual", "home-a", new SeatChangeOptions { AllowSeatChange = true });
+        await rig.Relay(NextIp() + "2", "casual", "home-a", new SeatChangeOptions { AllowSeatChange = true, PairCode = PairCode });
         Assert.Equal(SeatStatus.NotConfigured, (await rig.Set("home-a", "casual", 2)).Status);
     }
 

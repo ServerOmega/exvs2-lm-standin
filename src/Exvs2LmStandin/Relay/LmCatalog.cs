@@ -180,7 +180,9 @@ public sealed record SeatControlRequest(
     [property: JsonPropertyName("op")] string Op,
     [property: JsonPropertyName("relay")] string Relay,
     [property: JsonPropertyName("lm")] string? Lm,
-    [property: JsonPropertyName("seat")] int? Seat);
+    [property: JsonPropertyName("seat")] int? Seat,
+    /// <summary>The relay's pair code the card server got at pairing; passed through to the relay, never logged.</summary>
+    [property: JsonPropertyName("code")] string? Code = null);
 
 /// <summary>Hub to card server. Status: see SeatStatus. No IPs, paths or tokens.</summary>
 public sealed record SeatControlResult(
