@@ -418,7 +418,14 @@ the real-cab test of the isolated mode passes.
 ### 10.4 Seats: who is on which seat, and collisions
 
 A cab's **seat** is the terminal number set in its test menu. Seat N (1-16) = terminal index N-1,
-and the cab uses session port 48000 + N, so the LM can tell the seat from the port. Two cabs on
+and the cab uses session port 48000 + N. The port only shows the seat **the game started with**: it
+binds the port once, and a test-menu Exit & Save to another number keeps the old port (live test
+11/18: both cabs on TERMINAL No. 1, ports 48016 and 48003). So the relay and the hub take the seat from
+what the cab says: the terminal index in its discovery announce (offset 58) and in ULG 9 (+28), and,
+only when neither is known, the cab id (`lastOctet(IP) << 24 | 0x026400 | (0x40 + seat)`, accepted only
+when its top byte is the cab's own last octet). The port is the fallback. Same IP and port = same cab;
+the same IP on another port is that cab restarted once its old link is quiet (1 s), otherwise a second
+cab (refused like any other). Two cabs on
 one LAN with the same seat number knock each other's LM session over ("kick each other off the
 seat"). Now:
 
