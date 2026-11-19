@@ -278,6 +278,50 @@ public class SeatChangerTests
         Assert.Null(check.Running(root, 5));   // another PC's cab on that seat: not this cab
         Assert.Null(check.Running(root, 6));
     }
+
+    // EXVS2IB_V29_P2 used to match EXVS2IB_V29 because the check used StartsWith on the folder path.
+    static string Exe(params string[] parts) => Path.Combine(Path.Combine(parts), "vsac29_Release.exe");
+
+    [Fact]
+    public void IsFromGameRoot_V29_And_V29_P2_Are_Different_Cabs()
+    {
+        var parent = Path.Combine(Path.GetTempPath(), "seatcfg-path-" + Guid.NewGuid().ToString("N"));
+        var v29 = Path.Combine(parent, "EXVS2IB_V29");
+        var p2 = Path.Combine(parent, "EXVS2IB_V29_P2");
+        Assert.True(DefaultCabRunningCheck.IsFromGameRoot(Exe(v29), v29));
+        Assert.True(DefaultCabRunningCheck.IsFromGameRoot(Exe(p2), p2));
+        Assert.False(DefaultCabRunningCheck.IsFromGameRoot(Exe(p2), v29));
+        Assert.False(DefaultCabRunningCheck.IsFromGameRoot(Exe(v29), p2));
+        // Trailing separators on the cab folder don't change the result.
+        Assert.True(DefaultCabRunningCheck.IsFromGameRoot(Exe(v29), v29 + Path.DirectorySeparatorChar));
+        Assert.False(DefaultCabRunningCheck.IsFromGameRoot(Exe(p2), v29 + Path.DirectorySeparatorChar));
+    }
+
+    [Fact]
+    public void IsFromGameRoot_Nested_Subfolder_Is_Inside_The_Cab_Folder()
+    {
+        var parent = Path.Combine(Path.GetTempPath(), "seatcfg-path-" + Guid.NewGuid().ToString("N"));
+        var v29 = Path.Combine(parent, "EXVS2IB_V29");
+        var p2 = Path.Combine(parent, "EXVS2IB_V29_P2");
+        var nested = Exe(v29, "bin", "ship");
+        Assert.True(DefaultCabRunningCheck.IsFromGameRoot(nested, v29));
+        Assert.False(DefaultCabRunningCheck.IsFromGameRoot(nested, p2));
+        Assert.True(DefaultCabRunningCheck.IsFromGameRoot(nested, Path.Combine(v29, "bin")));
+    }
+
+    [Fact]
+    public void IsFromGameRoot_Case_Insensitive_Only_When_Asked()
+    {
+        var parent = Path.Combine(Path.GetTempPath(), "SeatCfgPath-" + Guid.NewGuid().ToString("N"));
+        var v29 = Path.Combine(parent, "EXVS2IB_V29");
+        var exe = Exe(v29);
+        // Same letters, different case: a Windows comparison matches; a case-sensitive one only
+        // matches when the strings are already equal after normalization (Linux paths stay as given).
+        var folded = v29.ToLowerInvariant();
+        Assert.True(DefaultCabRunningCheck.IsFromGameRoot(exe, folded, ignoreCase: true));
+        if (!v29.Equals(folded, StringComparison.Ordinal))
+            Assert.False(DefaultCabRunningCheck.IsFromGameRoot(exe, folded, ignoreCase: false));
+    }
 }
 
 /// <summary>Web seat change end to end on loopback: hub + relays + the card server's seat-control client.</summary>

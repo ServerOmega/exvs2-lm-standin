@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Fix: cab-running check mixed up EXVS2IB_V29 and EXVS2IB_V29_P2.** The relay's "is this cab
+  running?" check (used before saving `testmode_pcb.json` for a web seat change) compared game
+  folders with a path prefix, so a game running from `EXVS2IB_V29_P2` counted as running from
+  `EXVS2IB_V29` (and the other way around). It now compares full, normalized folder paths: the
+  exe's folder must be the cab folder or a real subdirectory of it. Trailing separators are
+  ignored; on Windows the comparison is case-insensitive.
+
 - **Fix: two cabs on the same seat after a test-menu change (live test 11/18).** The relay and the hub
   took a cab's seat from its session port (48000 + seat). The game binds that port once at start, so
   after a test-menu Exit & Save to another TERMINAL No. the port still showed the old seat and a second
