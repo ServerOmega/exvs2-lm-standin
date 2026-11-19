@@ -167,8 +167,7 @@ public sealed class DefaultCabRunningCheck(Func<int, IReadOnlyList<IPAddress>> l
                     string? path = null;
                     try { path = p.MainModule?.FileName; } catch { }
                     if (path is null || root is null) return $"the game ({name}) is running";
-                    var dir = Path.GetDirectoryName(Path.GetFullPath(path)) ?? "";
-                    if (dir.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return $"the game ({name}) is running from this cab's folder";
+                    if (IsFromGameRoot(path, root)) return $"the game ({name}) is running from this cab's folder";
                 }
             }
             return null;
@@ -185,6 +184,34 @@ public sealed class DefaultCabRunningCheck(Func<int, IReadOnlyList<IPAddress>> l
         }
         catch { }
         return null;
+    }
+
+    /// <summary>
+    /// True when the game exe at <paramref name="exePath"/> runs from <paramref name="gameRoot"/>:
+    /// the exe's folder is that folder, or a real subdirectory of it (a path segment, not a name
+    /// prefix: <c>EXVS2IB_V29_P2</c> is not under <c>EXVS2IB_V29</c>). Trailing separators are
+    /// ignored. On Windows the comparison is case-insensitive.
+    /// </summary>
+    public static bool IsFromGameRoot(string exePath, string? gameRoot)
+        => IsFromGameRoot(exePath, gameRoot, OperatingSystem.IsWindows());
+
+    /// <summary>As <see cref="IsFromGameRoot(string,string?)"/>, with an explicit case-sensitivity flag (for tests).</summary>
+    public static bool IsFromGameRoot(string exePath, string? gameRoot, bool ignoreCase)
+    {
+        if (string.IsNullOrWhiteSpace(exePath) || string.IsNullOrWhiteSpace(gameRoot)) return false;
+        string dir, root;
+        try
+        {
+            dir = Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(Path.GetFullPath(exePath)) ?? "");
+            root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(gameRoot));
+        }
+        catch (ArgumentException) { return false; }
+        catch (PathTooLongException) { return false; }
+        catch (NotSupportedException) { return false; }
+        if (dir.Length == 0 || root.Length == 0) return false;
+        var cmp = ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (dir.Equals(root, cmp)) return true;
+        return dir.StartsWith(root + Path.DirectorySeparatorChar, cmp);
     }
 
     private static HashSet<IPAddress> LocalAddresses()
