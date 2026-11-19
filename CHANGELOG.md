@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Fix: two cabs on the same seat after a test-menu change (live test 11/18).** The relay and the hub
+  took a cab's seat from its session port (48000 + seat). The game binds that port once at start, so
+  after a test-menu Exit & Save to another TERMINAL No. the port still showed the old seat and a second
+  cab on the same number was never refused. The seat is now what the cab says: the terminal index in
+  its discovery announce and its ULG 9 registration (and, if neither is known, the seat in its cab id).
+  A cab moving onto a seat a live cab holds is refused under `keep` (relay: link dropped, no answers;
+  hub: `CabRefused`), logged once as `cab X refused: seat N is taken by cab Y (since ...)`. Same IP and
+  port = same cab (reboot and Exit & Save keep the seat); the same IP on a new port is the same cab
+  restarted only once its old link is quiet, otherwise a second cab. Exit & Save re-registration is
+  logged as the same cab (`same cab as cab N, re-registered; cab N retired`), and a cab restarting on a
+  new port retires its old link at once instead of counting twice for up to the idle timeout.
+
 - **Web seat change (test).** Clicking a free seat in the card server's web UI can set your own cab's
   TERMINAL No. (`.TestModeParam.game.networkId` in `29/testmode_pcb.json`) through the hub and your
   relay, so the next cab boot takes that seat. Off unless the relay has `--allow-seat-change` (or

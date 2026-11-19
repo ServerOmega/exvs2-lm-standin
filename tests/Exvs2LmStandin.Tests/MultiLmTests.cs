@@ -279,7 +279,7 @@ public class LmCatalogTests
 }
 
 /// <summary>Named LMs end to end on loopback: hub + one or two relays + simulated cabs.</summary>
-public class MultiLmEndToEndTests
+public partial class MultiLmEndToEndTests
 {
     const string Tok = "multi-lm-test-token-0123456789";
     static readonly byte[] TokBytes = TunnelCrypto.TokenBytes(Tok);
@@ -532,7 +532,7 @@ public class MultiLmEndToEndTests
         await using var a = await Cab(ra, net + "2", net + "21", 4);
         Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1));
         await using var b = await Cab(rb, net + "3", net + "31", 4); // answered locally by its relay
-        Assert.True(await Until(() => rig.Logged("seat 4 on shared LM 'casual' is already used by a cab on 'home-a'")), rig.All());
+        Assert.True(await Until(() => rig.Logged("seat 4 is taken by cab 1 on 'home-a'") && rig.Logged("on shared LM 'casual'; keeping that cab")), rig.All());
         Assert.Equal(1, rig.Hub.CabsOn("casual"));
         var list = await RelayNode.ListLmsAsync("127.0.0.1", rig.Hub.Port, "x", TokBytes, CancellationToken.None);
         Assert.Equal("home-a", list.Single(l => l.Id == "casual").Seats!.Single().Relay);
@@ -565,7 +565,7 @@ public class MultiLmEndToEndTests
         await using var first = await Cab(r, net + "1", net + "11", 6);
         await using var second = new SimCab(new IPEndPoint(IPAddress.Parse(net + "1"), r.SessionPort), new IPEndPoint(IPAddress.Parse(net + "12"), 48006));
         await second.ConnectAsync(expectAccept: false, timeoutMs: 600); // never accepted: seat 6 is taken
-        Assert.True(rig.Logged("seat 6 is already used by the cab at " + net + "11"), rig.All());
+        Assert.True(rig.Logged("cab " + net + "12 refused: seat 6 is taken by cab " + net + "11"), rig.All());
         Assert.Equal(6, r.TakenSeats.Single().Seat);
         await first.SendAsync(2, State(2));
         Assert.True((await first.WaitFor(3)).Count >= 3, "first cab still served");

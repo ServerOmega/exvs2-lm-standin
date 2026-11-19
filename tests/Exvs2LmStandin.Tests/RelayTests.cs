@@ -295,7 +295,7 @@ public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper out
     {
         private readonly UdpClient _udp;
         private readonly IPEndPoint _lm;
-        private readonly CabLink _rx;  // reuses the link engine as the cab's receiver (dedup, reassembly, ack state)
+        private CabLink _rx;  // reuses the link engine as the cab's receiver (dedup, reassembly, ack state)
         private readonly CancellationTokenSource _cts = new();
         private readonly List<(long At, CabMessage M)> _got = new();
         private readonly Stopwatch _sw = Stopwatch.StartNew();
@@ -325,7 +325,7 @@ public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper out
                     var acc = recs.FirstOrDefault(x => x.Kind == SessionRecordKind.Accept);
                     lock (_got)
                     {
-                        if (acc is not null) Accept ??= acc.Raw;
+                        if (acc is not null) { Accept ??= acc.Raw; Accepts++; }
                         foreach (var m in _rx.OnDatagram(r.Buffer, Now).Messages) _got.Add((Now, m));
                     }
                 }
@@ -343,6 +343,19 @@ public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper out
                     try { await Task.Delay(16, _cts.Token); } catch { return; }
                 }
             });
+        }
+
+        public int Accepts;
+
+        /// <summary>A real link reset (what the cab does after test-menu Exit &amp; Save): connect again on the same
+        /// port, wait for the new accept, start the new link's sequence numbers again.</summary>
+        public async Task ResetLinkAsync(int timeoutMs = 3000)
+        {
+            int had; lock (_got) { had = Accepts; _rx = new CabLink(_lm); _got.Clear(); }
+            _seq = 0;
+            var deadline = Now + timeoutMs;
+            while (Now < deadline) { lock (_got) if (Accepts > had) break; await _udp.SendAsync(LinkFrames.EncodeConnect(), _lm); await Task.Delay(16); }
+            lock (_got) Assert.True(Accepts > had, "no accept after the link reset");
         }
 
         public async Task SendAsync(byte kind, byte[] payload)
