@@ -49,6 +49,9 @@ static class RelayCli
               --relay-config FILE    JSON {"allowSeatChange":true,"pcbConfigPath":"...","pairCodeFile":"..."}; flags win
               --seat-pair-code-file FILE  this relay's pair code (made on first start; default seat-pair.code
                                      next to the token file). Enter it on the web page when pairing your card
+              --link-status-file FILE  write connection/quality badges for the card server player list
+                                     (default: relay-link.json next to --token-file, or the working folder)
+
 
           Exvs2LmStandin.Host relay list-lms --hub HOST[:PORT] --token-file FILE [--relay-id NAME] [--json]
               The LM browser: public LMs with cabs, free seats and taken seat numbers.
@@ -337,6 +340,11 @@ static class RelayCli
             SeatChange = seatOpts,
             InjectRttMs = inject,
             InjectJitterMs = IntOpt(a, "--inject-jitter-ms", 0, 0, 5000),
+            LinkStatusFile = Opt(a, "--link-status-file")
+                ?? Path.Combine(
+                    Opt(a, "--token-file") is { } tf ? (Path.GetDirectoryName(Path.GetFullPath(tf)) ?? Directory.GetCurrentDirectory())
+                        : Directory.GetCurrentDirectory(),
+                    "relay-link.json"),
             Info = info,
             Warn = warn,
             Debug = debug,

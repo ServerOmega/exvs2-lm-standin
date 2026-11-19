@@ -47,6 +47,8 @@ public sealed class RelayOptions
     public Exvs2LmStandin.Seat.SeatChangeOptions SeatChange { get; init; } = new();
     /// <summary>Test aid: replaces the "is the cab running" check.</summary>
     public Exvs2LmStandin.Seat.ICabRunningCheck? CabRunningCheck { get; init; }
+    /// <summary>[2026-11-18] JSON file of connection + quality badges for the card server player list. Empty = off.</summary>
+    public string? LinkStatusFile { get; init; }
     public Action<string> Info { get; init; } = _ => { };
     public Action<string> Warn { get; init; } = _ => { };
     public Action<string> Debug { get; init; } = _ => { };
@@ -228,6 +230,7 @@ public sealed class RelayNode : IAsyncDisposable
     public string? JoinedLmName { get; private set; }
     public string? LastJoinError { get; private set; }
     public double? LastRttMs { get; private set; }
+    public LinkQuality Link { get; } = new();
     public int CabCount { get { lock (_lock) return _cabs.Values.Count(c => c.Link.IsEstablished); } }
     public long LocalAnswers;
     public long HubAnswers;
@@ -624,6 +627,8 @@ public sealed class RelayNode : IAsyncDisposable
                 if (orphans.Count > 0) _o.Info($"answered {orphans.Count} cab(s)' unanswered messages locally after the hub connection dropped");
                 foreach (var (cab, sends) in orphans) foreach (var d in sends) { try { await SendUdp(d, cab.Link.Peer); } catch { } }
                 LastRttMs = null;
+                Link.Reset();
+                WriteLinkStatus();
                 if (conn is not null) await conn.DisposeAsync();
                 tcp?.Dispose();
             }
@@ -632,6 +637,17 @@ public sealed class RelayNode : IAsyncDisposable
             attempt = attempt >= int.MaxValue / 2 ? 0 : attempt + 1;
             try { await Task.Delay(wait, _cts.Token); } catch (OperationCanceledException) { break; }
         }
+    }
+
+    private void WriteLinkStatus()
+    {
+        if (string.IsNullOrWhiteSpace(_o.LinkStatusFile)) return;
+        try
+        {
+            var connection = ConnectionKind.DetectTo(_o.HubHost, _o.HubPort);
+            LinkQuality.WriteFile(_o.LinkStatusFile, connection, Link.Badge());
+        }
+        catch (Exception ex) { _o.Debug($"link status file not written: {ex.Message}"); }
     }
 
     private static string Describe(Exception ex) => ex switch
@@ -652,6 +668,7 @@ public sealed class RelayNode : IAsyncDisposable
             {
                 while (!stop.IsCancellationRequested)
                 {
+                    Link.Sent();
                     SendToHub(TunnelMessage.Ping(Now));
                     await Task.Delay(RelayDefaults.PingIntervalMs, stop.Token);
                     if (++pings % Math.Max(1, _o.JoinRetryMs / RelayDefaults.PingIntervalMs) == 0) RetryRefused();
@@ -686,6 +703,8 @@ public sealed class RelayNode : IAsyncDisposable
         {
             case TunnelType.Pong:
                 LastRttMs = Now - m.Time;
+                Link.Pong(LastRttMs ?? 0);
+                WriteLinkStatus();
                 _o.Debug($"hub round trip {LastRttMs:F0} ms");
                 break;
             case TunnelType.Ping:
