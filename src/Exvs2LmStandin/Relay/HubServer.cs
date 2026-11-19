@@ -299,14 +299,23 @@ public sealed class HubServer : IAsyncDisposable
         public bool SeatCapable { get; set; }
         public ConcurrentDictionary<ushort, HubCab> Cabs { get; } = new();
         public volatile bool Closed;
+        /// <summary>Test aid: stay connected but send no replies, including pongs.</summary>
+        public volatile bool Muted;
 
-        public void Send(TunnelMessage m) => outLine.Post(async () => { if (!Closed) await conn.SendAsync(m, ct); });
+        public void Send(TunnelMessage m) => outLine.Post(async () => { if (!Closed && !Muted) await conn.SendAsync(m, ct); });
     }
 
     private bool MayUse(RelaySession s, LmDefinition lm) => s.Allowed is null || s.Allowed.Contains(lm.Id);
 
+    /// <summary>Test aid: keep current relay connections open but stop answering them (no pongs). New connections are not muted.</summary>
+    public void MuteConnectedRelays()
+    {
+        foreach (var s in _relays.Values) s.Muted = true;
+    }
+
     private void Process(RelaySession s, TunnelMessage m)
     {
+        if (s.Muted) return;
         if (s.IsControl && m.Type is not (TunnelType.Ping or TunnelType.Pong or TunnelType.List or TunnelType.SeatControl))
         {
             _o.Debug($"seat-control client sent {m.Type}; ignored");

@@ -319,13 +319,14 @@ public partial class MultiLmEndToEndTests
         public bool Logged(string part) { lock (Log) return Log.Any(l => l.Contains(part)); }
         public string All() { lock (Log) return string.Join("\n", Log); }
 
-        public async Task<RelayNode> Relay(string lanIp, string? lm = null, string? code = null, string id = "home-a", bool waitJoin = true, SeatConflictPolicy seat = SeatConflictPolicy.Keep, int retryMs = 60_000, int joinWaitMs = 5000, string? from = null)
+        public async Task<RelayNode> Relay(string lanIp, string? lm = null, string? code = null, string id = "home-a", bool waitJoin = true, SeatConflictPolicy seat = SeatConflictPolicy.Keep, int retryMs = 60_000, int joinWaitMs = 5000, string? from = null, int? idleSeconds = null, int? deadAfterMs = null)
         {
             var r = new RelayNode(new RelayOptions
             {
                 HubLocalAddress = from is null ? null : IPAddress.Parse(from),
                 LanIp = IPAddress.Parse(lanIp), HubHost = "127.0.0.1", HubPort = Hub.Port, RelayId = id, Token = TokBytes,
                 SessionPort = 0, Discovery = false, Lm = lm, LmCode = code, JoinRetryMs = retryMs, SeatConflict = seat,
+                IdleSeconds = idleSeconds ?? 120, DeadAfterMs = deadAfterMs ?? RelayDefaults.DeadAfterMs,
                 Info = L, Warn = L, Debug = L,
             });
             r.Start();
@@ -689,6 +690,54 @@ public partial class MultiLmEndToEndTests
         Assert.True(await Until(() => rig.Hub.HeldOn("casual") == 0, 3000));
         var late = await rig.Relay(net + "4", lm: "casual", id: "home-c");
         Assert.Equal("casual", late.JoinedLm);
+    }
+
+    [Fact]
+    public async Task LastCabLeaves_KeepaliveContinues()
+    {
+        // Live bug 2026-11-18: after the only cab went idle the hub keepalive looked like it died
+        // with the cab. It must keep pinging with no cabs on the LAN.
+        var net = NextIp();
+        await using var rig = Start(Catalog());
+        var r = await rig.Relay(net + "1", lm: "casual", idleSeconds: 1);
+        var c = await Cab(r, net + "1", net + "11", 4);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1));
+        await c.DisposeAsync();
+        Assert.True(await Until(() => rig.Logged("left (no packets for 1 s)"), 4000), rig.All());
+        int trips;
+        lock (rig.Log) trips = rig.Log.Count(l => l.Contains("hub round trip"));
+        Assert.True(await Until(() =>
+        {
+            lock (rig.Log) return rig.Log.Count(l => l.Contains("hub round trip")) >= trips + 2;
+        }, 8000), rig.All());
+        Assert.True(r.HubConnected);
+        Assert.Equal("casual", r.JoinedLm);
+        Assert.False(rig.Logged("hub stopped answering"));
+        Assert.False(rig.Logged("hub connection closed"));
+    }
+
+    [Fact]
+    public async Task HubSilence_ReconnectsAndRejoins()
+    {
+        // Live bug 2026-11-18: "hub stopped answering" returned from the receive loop and never
+        // retried, so new cabs got 21-01 until the relay was restarted.
+        var net = NextIp();
+        await using var rig = Start(Catalog());
+        var r = await rig.Relay(net + "1", lm: "casual", deadAfterMs: 800);
+        await using var c = await Cab(r, net + "1", net + "11", 4);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1));
+        int joined;
+        lock (rig.Log) joined = rig.Log.Count(l => l.Contains("joined LM"));
+        rig.Hub.MuteConnectedRelays();
+        Assert.True(await Until(() => rig.Logged("hub stopped answering"), 5000), rig.All());
+        Assert.True(await Until(() => rig.Logged("reconnecting to the hub"), 3000), rig.All());
+        Assert.True(await Until(() =>
+        {
+            lock (rig.Log) return rig.Log.Count(l => l.Contains("joined LM")) > joined;
+        }, 10_000), rig.All());
+        Assert.Equal("casual", r.JoinedLm);
+        Assert.True(r.HubConnected);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1, 10_000), rig.All());
     }
 
     [Fact]
