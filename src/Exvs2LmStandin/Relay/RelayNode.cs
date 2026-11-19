@@ -49,6 +49,8 @@ public sealed class RelayOptions
     public Exvs2LmStandin.Seat.ICabRunningCheck? CabRunningCheck { get; init; }
     /// <summary>[2026-11-18] JSON file of connection + quality badges for the card server player list. Empty = off.</summary>
     public string? LinkStatusFile { get; init; }
+    /// <summary>Give up on a quiet hub connection after this long (no messages in either direction we can see).</summary>
+    public int DeadAfterMs { get; init; } = RelayDefaults.DeadAfterMs;
     public Action<string> Info { get; init; } = _ => { };
     public Action<string> Warn { get; init; } = _ => { };
     public Action<string> Debug { get; init; } = _ => { };
@@ -123,6 +125,8 @@ public sealed class RelayNode : IAsyncDisposable
     private UdpClient? _session;
     private UdpClient? _discoverySocket;
     private TunnelConnection? _tunnel;
+    /// <summary>Canceled when the current hub connection is dropped, so in-flight sends do not hang the next reconnect.</summary>
+    private CancellationTokenSource? _tunnelCts;
     private DelayLine? _toHub;
     private DelayLine? _fromHub;
     private ushort _nextKey;
@@ -529,8 +533,17 @@ public sealed class RelayNode : IAsyncDisposable
     private void SendToHub(TunnelMessage m)
     {
         var t = _tunnel;
-        if (t is null) return;
-        _toHub!.Post(() => t.SendAsync(m, _cts.Token));
+        var ct = _tunnelCts;
+        if (t is null || ct is null || ct.IsCancellationRequested) return;
+        _toHub!.Post(() => t.SendAsync(m, ct.Token));
+    }
+
+    /// <summary>RST the socket so a half-open TCP write or canceled read cannot stall reconnect.</summary>
+    private static void AbortTcp(TcpClient? tcp)
+    {
+        if (tcp is null) return;
+        try { if (tcp.Client is { } sock) { sock.LingerState = new LingerOption(true, 0); sock.Close(); } } catch { }
+        try { tcp.Dispose(); } catch { }
     }
 
     private async Task TunnelLoop()
@@ -543,6 +556,7 @@ public sealed class RelayNode : IAsyncDisposable
         {
             TcpClient? tcp = null;
             TunnelConnection? conn = null;
+            CancellationTokenSource? tunnelCts = null;
             try
             {
                 tcp = new TcpClient { NoDelay = true };
@@ -580,6 +594,8 @@ public sealed class RelayNode : IAsyncDisposable
                     if (resynced > 0) _o.Info($"sent the hub the current state of {resynced} cab(s)");
                     flush = _pending.ToList();
                     _pending.Clear();
+                    tunnelCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                    _tunnelCts = tunnelCts;
                     _tunnel = conn;
                 }
                 foreach (var (k, kind, p) in flush) SendToHub(TunnelMessage.App(k, kind, p));
@@ -609,10 +625,12 @@ public sealed class RelayNode : IAsyncDisposable
             finally
             {
                 JoinedLm = null; JoinedLmName = null;
+                try { tunnelCts?.Cancel(); } catch { }
                 var orphans = new List<(RelayCab Cab, List<byte[]> Sends)>();
                 lock (_lock)
                 {
                     if (ReferenceEquals(_tunnel, conn)) _tunnel = null;
+                    if (ReferenceEquals(_tunnelCts, tunnelCts)) _tunnelCts = null;
                     // Messages the dead hub never answered: answer them here instead of letting each cab
                     // wait for its own retry timeout.
                     foreach (var cab in _byKey.Values.Where(c => c.Unanswered.Count > 0))
@@ -628,24 +646,36 @@ public sealed class RelayNode : IAsyncDisposable
                 foreach (var (cab, sends) in orphans) foreach (var d in sends) { try { await SendUdp(d, cab.Link.Peer); } catch { } }
                 LastRttMs = null;
                 Link.Reset();
-                WriteLinkStatus();
-                if (conn is not null) await conn.DisposeAsync();
-                tcp?.Dispose();
+                // Do not DetectTo here: a DNS or route lookup after the hub went quiet can stall
+                // the reconnect loop (the hang seen when the last cab left and the hub went silent).
+                WriteLinkStatus(detect: false);
+                // Abort the socket first so a stuck WriteAsync/ReadAsync cannot block Dispose or retry.
+                AbortTcp(tcp);
+                tcp = null;
+                if (conn is not null)
+                {
+                    try { await conn.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(1)); }
+                    catch { }
+                    conn = null;
+                }
+                try { tunnelCts?.Dispose(); } catch { }
             }
 
+            if (_cts.IsCancellationRequested) break;
             var wait = attempt >= int.MaxValue / 2 ? _o.JoinRetryMs : backoff[Math.Min(attempt, backoff.Length - 1)];
             attempt = attempt >= int.MaxValue / 2 ? 0 : attempt + 1;
+            _o.Warn($"reconnecting to the hub in {wait / 1000.0:0.#} s");
             try { await Task.Delay(wait, _cts.Token); } catch (OperationCanceledException) { break; }
         }
     }
 
-    private void WriteLinkStatus()
+    private void WriteLinkStatus(bool detect = true)
     {
         if (string.IsNullOrWhiteSpace(_o.LinkStatusFile)) return;
         try
         {
-            var connection = ConnectionKind.DetectTo(_o.HubHost, _o.HubPort);
-            LinkQuality.WriteFile(_o.LinkStatusFile, connection, Link.Badge());
+            var connection = detect ? ConnectionKind.DetectTo(_o.HubHost, _o.HubPort) : "unknown";
+            LinkQuality.WriteFile(_o.LinkStatusFile, connection, detect ? Link.Badge() : "unknown");
         }
         catch (Exception ex) { _o.Debug($"link status file not written: {ex.Message}"); }
     }
@@ -666,6 +696,7 @@ public sealed class RelayNode : IAsyncDisposable
         {
             try
             {
+                // Keep pinging even with no cabs: a quiet LAN must not stop the hub keepalive.
                 while (!stop.IsCancellationRequested)
                 {
                     Link.Sent();
@@ -682,10 +713,14 @@ public sealed class RelayNode : IAsyncDisposable
             while (true)
             {
                 using var idle = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-                idle.CancelAfter(RelayDefaults.DeadAfterMs);
+                idle.CancelAfter(_o.DeadAfterMs > 0 ? _o.DeadAfterMs : RelayDefaults.DeadAfterMs);
                 TunnelMessage? m;
                 try { m = await conn.ReceiveAsync(idle.Token); }
-                catch (OperationCanceledException) when (!_cts.IsCancellationRequested) { _o.Warn("hub stopped answering"); return; }
+                catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
+                {
+                    _o.Warn("hub stopped answering");
+                    return;
+                }
                 if (m is null) return;
                 _fromHub!.Post(() => FromHub(m));
             }
@@ -693,7 +728,8 @@ public sealed class RelayNode : IAsyncDisposable
         finally
         {
             stop.Cancel();
-            await pinger;
+            // Do not wait forever: a stuck pinger used to prevent TunnelLoop from reconnecting.
+            try { await pinger.WaitAsync(TimeSpan.FromSeconds(1)); } catch { }
         }
     }
 
