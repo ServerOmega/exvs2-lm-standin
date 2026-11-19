@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Fix: relay stopped talking to the hub after the last cab left (live 11/18).** The keepalive
+  ping loop itself keeps running with no cabs, but when the hub then went quiet the relay logged
+  "hub stopped answering" and never retried: tearing down the old TCP connection could hang on a
+  stuck read or write, so the reconnect loop never ran and new cabs got 21-01 until the relay was
+  restarted. A dead hub connection is now aborted (so pending I/O cannot stall), the relay retries
+  with backoff (one short log per attempt), rejoins the same LM, and resyncs seats when cabs are
+  still there or come back.
+
 - **Fix: cab-running check mixed up EXVS2IB_V29 and EXVS2IB_V29_P2.** The relay's "is this cab
   running?" check (used before saving `testmode_pcb.json` for a web seat change) compared game
   folders with a path prefix, so a game running from `EXVS2IB_V29_P2` counted as running from
