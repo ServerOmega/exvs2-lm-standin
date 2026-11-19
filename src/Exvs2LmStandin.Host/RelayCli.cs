@@ -38,6 +38,8 @@ static class RelayCli
               --relay-id NAME        this relay's name at the hub (default: the PC name); shown as
                                      the "home" next to taken seats, so pick a name you don't mind others seeing
               --seats N              1-16 (default 16)
+              --idle-s N             drop a cab after N s with no packets (default 15); its seat is held
+                                     60 s for the same cab, then freed
               --seat-conflict keep|replace   second cab on a taken seat: ignore it (default) or take over
               --no-fallback          don't answer cabs locally while the hub is unreachable
               --remote-clock         send clock sync to the hub too (default: answered here)
@@ -332,6 +334,7 @@ static class RelayCli
             RelayId = Opt(a, "--relay-id") ?? Environment.MachineName,
             Token = token,
             Seats = IntOpt(a, "--seats", 16, 1, 16),
+            IdleSeconds = IntOpt(a, "--idle-s", RelayDefaults.IdleSeconds, 1, 3600),
             Lm = Opt(a, "--lm"),
             LmCode = ReadCode(a),
             SeatConflict = Exvs2LmStandin.Session.SeatGuard.Parse(Opt(a, "--seat-conflict")),
@@ -355,7 +358,8 @@ static class RelayCli
             Console.Error.WriteLine($"Can't start: {lan} ports 48000/49000 not available ({ex.SocketErrorCode}). Is a stand-in or real LM running on this PC?");
             return 2;
         }
-        info($"EXVS2 LM relay (EXPERIMENTAL) ready on {lan}, hub {host}:{port}, LM {(Opt(a, "--lm") is { } l ? $"'{l}'" : "(hub default)")}. Start your game now. Stop with Ctrl+C.");
+        var idle = IntOpt(a, "--idle-s", RelayDefaults.IdleSeconds, 1, 3600);
+        info($"EXVS2 LM relay (EXPERIMENTAL) ready on {lan}, hub {host}:{port}, LM {(Opt(a, "--lm") is { } l ? $"'{l}'" : "(hub default)")}. Cabs with no packets for {idle} s are dropped (seat held {RelayDefaults.SeatHoldMs / 1000} s for the same cab). Start your game now. Stop with Ctrl+C.");
         if (inject > 0) warn($"TEST: adding {inject} ms round trip to the hub");
         info(SeatStatusLine(relay.SeatChanger));
         await WaitForStop();

@@ -31,7 +31,9 @@ public sealed class RelayOptions
     public int InjectRttMs { get; init; }
     public int InjectJitterMs { get; init; }
     public double TickMs { get; init; } = 1000.0 / 60;
-    public int IdleSeconds { get; init; } = 120;
+    public int IdleSeconds { get; init; } = RelayDefaults.IdleSeconds;
+    /// <summary>After a quiet cab is dropped, keep its seat this long for the same cab (matches the hub hold).</summary>
+    public int IdleHoldMs { get; init; } = RelayDefaults.SeatHoldMs;
     /// <summary>Local address for the hub connection (multi-homed hosts; tests). Null: any.</summary>
     public IPAddress? HubLocalAddress { get; init; }
     /// <summary>Named LM to join on the hub (null = the hub's default).</summary>
@@ -136,6 +138,8 @@ public sealed class RelayNode : IAsyncDisposable
     /// <summary>The seat each cab (by session endpoint) last said it has, and how sure: 2 = a terminal index (discovery
     /// announce, ULG 9), 1 = its cab id. Wins over the session port, which only shows the seat the game started with.</summary>
     private readonly Dictionary<string, (int Seat, int Rank)> _announcedSeat = new();
+    /// <summary>CabDown messages delayed after an idle drop so the hub keeps the seat for the same cab (IdleHoldMs).</summary>
+    private readonly List<(ushort Key, IPAddress Ip, ushort Port, long DueMs)> _idleDowns = new();
 
     public RelayNode(RelayOptions options)
     {
@@ -382,6 +386,13 @@ public sealed class RelayNode : IAsyncDisposable
                 cab.Key = ++_nextKey == 0 ? ++_nextKey : _nextKey;
                 cab.Up = true;
                 _byKey[cab.Key] = cab;
+                // A cab coming back after an idle drop: same IP and port replaces the old hub entry, so
+                // cancel the delayed CabDown; a new port needs the old key dropped first.
+                foreach (var d in _idleDowns.Where(x => Norm(x.Ip).Equals(Norm(from.Address))).ToList())
+                {
+                    _idleDowns.Remove(d);
+                    if (d.Port != (ushort)from.Port) toHub.Add(TunnelMessage.CabDown(d.Key));
+                }
                 toHub.Add(TunnelMessage.CabUp(cab.Key, from.Address, (ushort)from.Port));
                 if (cab.StaleKey is ushort sk) { toHub.Add(TunnelMessage.CabDown(sk)); cab.StaleKey = null; }
                 var seat = SeatFor(from);
@@ -492,9 +503,20 @@ public sealed class RelayNode : IAsyncDisposable
                         if (Now - cab.Link.LastActivityMs > _o.IdleSeconds * 1000L)
                         {
                             _cabs.Remove(key);
-                            _seats.Release(cab.Link.Peer);
-                            lock (_announcedSeat) _announcedSeat.Remove(EpKey(cab.Link.Peer));
-                            if (cab.Up) { _byKey.Remove(cab.Key); gone.Add(TunnelMessage.CabDown(cab.Key)); }
+                            if (_o.IdleHoldMs > 0) _seats.Park(cab.Link.Peer, Now, _o.IdleHoldMs);
+                            else
+                            {
+                                _seats.Release(cab.Link.Peer);
+                                lock (_announcedSeat) _announcedSeat.Remove(EpKey(cab.Link.Peer));
+                            }
+                            if (cab.Up)
+                            {
+                                _byKey.Remove(cab.Key);
+                                // Keep the cab listed on the hub for IdleHoldMs so the same cab can reclaim
+                                // the seat (works with a hub that has not been updated: no new CabDown flag).
+                                if (_o.IdleHoldMs > 0) _idleDowns.Add((cab.Key, cab.Link.Peer.Address, (ushort)cab.Link.Peer.Port, Now + _o.IdleHoldMs));
+                                else gone.Add(TunnelMessage.CabDown(cab.Key));
+                            }
                             if (cab.StaleKey is ushort sk) gone.Add(TunnelMessage.CabDown(sk));
                             _o.Info($"cab {cab.Link.Peer.Address} left (no packets for {_o.IdleSeconds} s)");
                             continue;
@@ -502,6 +524,11 @@ public sealed class RelayNode : IAsyncDisposable
 
                         if (!cab.Link.IsEstablished) continue;
                         foreach (var d in cab.Link.Tick(Now)) batch.Add((d, cab.Link.Peer));
+                    }
+                    foreach (var d in _idleDowns.Where(x => Now >= x.DueMs).ToList())
+                    {
+                        _idleDowns.Remove(d);
+                        gone.Add(TunnelMessage.CabDown(d.Key));
                     }
                 }
 

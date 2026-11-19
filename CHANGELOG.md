@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Relay: a quiet cab is dropped after 15 s, and keeps its seat for 60 s.** The relay used to wait
+  120 s with no packets before freeing a cab. It now defaults to 15 s (`--idle-s N`). When the cab
+  is dropped, the relay parks the seat locally and delays telling the hub for 60 s (the same window
+  as a dropped relay), so the same cab (same TERMINAL No.) can reclaim it after a brief hiccup
+  instead of getting 21-01. This works with the current hub; no hub update is required. After the
+  hold, the seat is freed and another cab may take it. The standalone stand-in LM is unchanged (120 s).
+
 - **Fix: relay stopped talking to the hub after the last cab left (live 11/18).** The keepalive
   ping loop itself keeps running with no cabs, but when the hub then went quiet the relay logged
   "hub stopped answering" and never retried: tearing down the old TCP connection could hang on a

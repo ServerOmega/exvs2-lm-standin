@@ -40,6 +40,24 @@ public class SeatGuardTests
     }
 
     [Fact]
+    public void ParkedHolder_SameCabReclaims_OthersWaitUntilParkEnds()
+    {
+        var g = new SeatGuard(SeatConflictPolicy.Keep, holdMs: 100);
+        var a = Ep("10.0.0.5", 48004);
+        g.Claim(a, 0);
+        g.Park(a, 1_000, holdMs: 5_000); // parked at t=1000 until t=6000, even though live hold is 100 ms
+        Assert.Equal(SeatVerdict.Refuse, g.Claim(Ep("10.0.0.6", 48004), 3_000).Verdict);
+        Assert.Equal(SeatVerdict.Allow, g.Claim(a, 3_000).Verdict); // same cab, same port
+        Assert.Equal(SeatVerdict.Allow, g.Claim(Ep("10.0.0.5", 48014), 4_000).Verdict); // same cab, new port
+        // After the park ends, a different cab may take the seat.
+        var g2 = new SeatGuard(SeatConflictPolicy.Keep, holdMs: 100);
+        g2.Claim(a, 0);
+        g2.Park(a, 1_000, holdMs: 5_000);
+        Assert.Equal(SeatVerdict.Refuse, g2.Claim(Ep("10.0.0.6", 48004), 5_999).Verdict);
+        Assert.Equal(SeatVerdict.Allow, g2.Claim(Ep("10.0.0.6", 48004), 6_000).Verdict);
+    }
+
+    [Fact]
     public void ReplacePolicy_NewcomerTakesOver_PeekChangesNothing_ReleaseFrees()
     {
         var g = new SeatGuard(SeatConflictPolicy.Replace);
@@ -319,14 +337,15 @@ public partial class MultiLmEndToEndTests
         public bool Logged(string part) { lock (Log) return Log.Any(l => l.Contains(part)); }
         public string All() { lock (Log) return string.Join("\n", Log); }
 
-        public async Task<RelayNode> Relay(string lanIp, string? lm = null, string? code = null, string id = "home-a", bool waitJoin = true, SeatConflictPolicy seat = SeatConflictPolicy.Keep, int retryMs = 60_000, int joinWaitMs = 5000, string? from = null, int? idleSeconds = null, int? deadAfterMs = null)
+        public async Task<RelayNode> Relay(string lanIp, string? lm = null, string? code = null, string id = "home-a", bool waitJoin = true, SeatConflictPolicy seat = SeatConflictPolicy.Keep, int retryMs = 60_000, int joinWaitMs = 5000, string? from = null, int? idleSeconds = null, int? deadAfterMs = null, int? idleHoldMs = null)
         {
             var r = new RelayNode(new RelayOptions
             {
                 HubLocalAddress = from is null ? null : IPAddress.Parse(from),
                 LanIp = IPAddress.Parse(lanIp), HubHost = "127.0.0.1", HubPort = Hub.Port, RelayId = id, Token = TokBytes,
                 SessionPort = 0, Discovery = false, Lm = lm, LmCode = code, JoinRetryMs = retryMs, SeatConflict = seat,
-                IdleSeconds = idleSeconds ?? 120, DeadAfterMs = deadAfterMs ?? RelayDefaults.DeadAfterMs,
+                IdleSeconds = idleSeconds ?? RelayDefaults.IdleSeconds, DeadAfterMs = deadAfterMs ?? RelayDefaults.DeadAfterMs,
+                IdleHoldMs = idleHoldMs ?? RelayDefaults.SeatHoldMs,
                 Info = L, Warn = L, Debug = L,
             });
             r.Start();
@@ -690,6 +709,55 @@ public partial class MultiLmEndToEndTests
         Assert.True(await Until(() => rig.Hub.HeldOn("casual") == 0, 3000));
         var late = await rig.Relay(net + "4", lm: "casual", id: "home-c");
         Assert.Equal("casual", late.JoinedLm);
+    }
+
+    [Fact]
+    public async Task QuietCab_SameTerminalReclaimsSeat_OtherCabIsHeldOff()
+    {
+        // After 15 s (1 s in this test) with no packets the cab is dropped locally, but CabDown is
+        // delayed for the hold window so the hub (even an older one) still lists the seat as taken.
+        // The same cab reclaiming that TERMINAL No. is not a 21-01; another home is refused.
+        var net = NextIp();
+        await using var rig = Start(Catalog(LmSharing.SharedExperimental));
+        var ra = await rig.Relay(net + "2", lm: "casual", id: "home-a", idleSeconds: 1, idleHoldMs: 5_000);
+        var rb = await rig.Relay(net + "3", lm: "casual", id: "home-b");
+        var a = await Cab(ra, net + "2", net + "21", 4);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1));
+        await a.DisposeAsync();
+        Assert.True(await Until(() => rig.Logged("left (no packets for 1 s)"), 4000), rig.All());
+        // Still listed on the hub during the hold (no CabDown yet).
+        Assert.Equal(1, rig.Hub.CabsOn("casual"));
+        Assert.Equal(0, rig.Hub.HeldOn("casual"));
+
+        await using var b = await Cab(rb, net + "3", net + "31", 4);
+        Assert.True(await Until(() => rig.Logged("seat 4 is taken by cab") && rig.Logged("on 'home-a'")), rig.All());
+        Assert.Equal(1, rig.Hub.CabsOn("casual"));
+
+        await using var a2 = await Cab(ra, net + "2", net + "21", 4);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1), rig.All());
+        var seat = (await RelayNode.ListLmsAsync("127.0.0.1", rig.Hub.Port, "x", TokBytes, CancellationToken.None)).Single(l => l.Id == "casual").Seats!.Single();
+        Assert.Equal(4, seat.Seat);
+        Assert.Equal("home-a", seat.Relay);
+        Assert.DoesNotContain("(reconnecting)", seat.Relay);
+    }
+
+    [Fact]
+    public async Task QuietCab_HoldExpires_OtherCabMayTakeSeat()
+    {
+        var net = NextIp();
+        await using var rig = Start(Catalog(LmSharing.SharedExperimental));
+        var ra = await rig.Relay(net + "2", lm: "casual", id: "home-a", idleSeconds: 1, idleHoldMs: 800);
+        var rb = await rig.Relay(net + "3", lm: "casual", id: "home-b");
+        var a = await Cab(ra, net + "2", net + "21", 4);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1));
+        await a.DisposeAsync();
+        Assert.True(await Until(() => rig.Logged("left (no packets for 1 s)"), 4000), rig.All());
+        Assert.Equal(1, rig.Hub.CabsOn("casual")); // still listed during the hold
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 0, 3000), rig.All()); // CabDown after hold
+        await using var b = await Cab(rb, net + "3", net + "31", 4);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1), rig.All());
+        var seat = (await RelayNode.ListLmsAsync("127.0.0.1", rig.Hub.Port, "x", TokBytes, CancellationToken.None)).Single(l => l.Id == "casual").Seats!.Single();
+        Assert.Equal("home-b", seat.Relay);
     }
 
     [Fact]
