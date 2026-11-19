@@ -21,7 +21,7 @@ public sealed class HubOptions
     public int AuthTimeoutMs { get; init; } = 10_000;
     /// <summary>A relay that drops (crash, network blip, tunnel stall) keeps its cabs' seats this long,
     /// so the same relay coming back gets them again and nobody else takes them meanwhile.</summary>
-    public int SeatHoldMs { get; init; } = 60_000;
+    public int SeatHoldMs { get; init; } = RelayDefaults.SeatHoldMs;
     /// <summary>Test aid: extra round-trip time added on the hub (half each way).</summary>
     public int InjectRttMs { get; init; }
     public int InjectJitterMs { get; init; }
@@ -49,6 +49,10 @@ public static class RelayDefaults
     public const int HubPort = 48100;
     public const int PingIntervalMs = 2000;
     public const int DeadAfterMs = 15_000;
+    /// <summary>A cab with no packets for this long has left; the relay frees its link and tells the hub.</summary>
+    public const int IdleSeconds = 15;
+    /// <summary>After a cab or relay drops, the hub (and the relay's local seat guard) keep the seat this long for the same cab.</summary>
+    public const int SeatHoldMs = 60_000;
 }
 
 /// <summary>
@@ -257,7 +261,9 @@ public sealed class HubServer : IAsyncDisposable
     /// <para>Reserved: kept after a web seat change for whichever cab of that relay boots on the seat (Ip = 0.0.0.0).</para>
     private sealed record HeldSeat(string Relay, IPAddress? RelayFrom, IPAddress Ip, ushort Port, int? Seat, DateTime SinceUtc, long UntilMs, bool Reserved = false)
     {
-        public bool Matches(IPAddress addr, ushort port) => Port == port && (Ip.Equals(addr) || Ip.Equals(IPAddress.Any));
+        public bool Matches(IPAddress addr, ushort port) =>
+            (Ip.Equals(addr) || Ip.Equals(IPAddress.Any))
+            && (Port == port || (Seat is int hs && Exvs2LmStandin.Session.SeatGuard.SeatOf(port) == hs));
     }
 
     /// <summary>Same relay = same name and the same address the relay connects from. A name alone is
@@ -479,8 +485,7 @@ public sealed class HubServer : IAsyncDisposable
         {
             if (!s.Cabs.TryRemove(key, out var c)) continue;
             FreeSeat(c);
-            if (holdSeats && lm is not null && _o.SeatHoldMs > 0)
-                lock (lm.Gate) { lm.Held.Add(new HeldSeat(s.Name, s.RemoteIp, c.Ip, c.Port, c.Seat, c.SinceUtc, NowMs + _o.SeatHoldMs)); held++; }
+            if (holdSeats && HoldCabSeat(s, c)) held++;
         }
         if (held > 0) _o.Info($"relay '{s.Name}' dropped: holding its {held} seat(s) on LM '{lm!.Def.Id}' for {_o.SeatHoldMs / 1000} s");
         if (lm is null) return;
@@ -547,6 +552,19 @@ public sealed class HubServer : IAsyncDisposable
         var lm = c.Session.Lm;
         if (lm is null) return;
         lock (lm.Gate) lm.Cabs.Remove(c);
+    }
+
+    /// <summary>Keep this cab's seat for <see cref="HubOptions.SeatHoldMs"/> so the same cab (same home, same address, same terminal) can take it back after a hiccup. False if there is nothing to hold.</summary>
+    private bool HoldCabSeat(RelaySession s, HubCab c)
+    {
+        var lm = s.Lm;
+        if (lm is null || _o.SeatHoldMs <= 0) return false;
+        lock (lm.Gate)
+        {
+            Prune(lm);
+            lm.Held.Add(new HeldSeat(s.Name, s.RemoteIp, c.Ip, c.Port, c.Seat, c.SinceUtc, NowMs + _o.SeatHoldMs));
+        }
+        return true;
     }
 
     private void CabUp(RelaySession s, TunnelMessage m)

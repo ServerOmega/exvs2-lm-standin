@@ -192,6 +192,15 @@ before the hub noticed the old connection died replaces its own stale entries in
 refused by itself. Found in the VPS stress round: without this, a relay restarted 10 s after a crash
 lost a seat to another home's waiting cab.
 
+**Quiet cab timeout (15 s).** A cab that sends no packets for `--idle-s` seconds (default 15) is
+dropped locally (`cab … left (no packets for 15 s)`). Its seat is not given away at once: the relay
+parks it locally and delays `CabDown` for `SeatHoldMs` (60 s), so the hub (including one that has
+not been updated) still lists the seat as taken. The same cab (same home, same address, same
+TERMINAL No.) can come back after a loading hiccup and reclaim the seat instead of getting 21-01.
+After that hold, `CabDown` is sent and another cab may take the seat. This is separate from the
+60 s hold when the *relay* itself drops. The standalone stand-in LM (not the relay) still uses a
+120 s idle timeout.
+
 **After a reconnect, seated cabs first (0.3.2).** Cabs the hub had refused stay local on reconnect
 and ask again on the retry timer, so after a hub restart the cabs that were seated get their seats
 back first instead of racing a refused cab for them.

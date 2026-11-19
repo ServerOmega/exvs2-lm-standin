@@ -35,7 +35,7 @@ public sealed record SeatHolder(int Seat, IPEndPoint Cab, DateTime SinceUtc);
 /// </summary>
 public sealed class SeatGuard(SeatConflictPolicy policy = SeatConflictPolicy.Keep, int holdMs = 5000)
 {
-    private sealed class Entry { public required IPEndPoint Cab; public DateTime Since; public long LastMs; public IPAddress? Evicted; }
+    private sealed class Entry { public required IPEndPoint Cab; public DateTime Since; public long LastMs; public IPAddress? Evicted; public long HeldUntilMs; }
     private readonly Dictionary<int, Entry> _seats = new();
     private readonly object _gate = new();
 
@@ -72,7 +72,7 @@ public sealed class SeatGuard(SeatConflictPolicy policy = SeatConflictPolicy.Kee
         lock (_gate)
         {
             _seats.TryGetValue(s, out var e);
-            if (e is null || SameCab(e, cab, nowMs) || nowMs - e.LastMs > HoldMs)
+            if (e is null || SameCab(e, cab, nowMs) || (nowMs - e.LastMs > HoldMs && nowMs >= e.HeldUntilMs))
             {
                 if (claim)
                 {
@@ -107,6 +107,16 @@ public sealed class SeatGuard(SeatConflictPolicy policy = SeatConflictPolicy.Kee
     {
         lock (_gate)
             foreach (var s in _seats.Where(kv => kv.Value.Cab.Equals(cab)).Select(kv => kv.Key).ToList()) _seats.Remove(s);
+    }
+
+    /// <summary>The cab went quiet: keep its seat until <paramref name="nowMs"/> + <paramref name="holdMs"/>
+    /// so only this cab (same IP, or same IP on a new port once the old link is quiet) can take it back.
+    /// Other cabs are refused until then. No-op if this cab does not hold a seat.</summary>
+    public void Park(IPEndPoint cab, long nowMs, int holdMs)
+    {
+        lock (_gate)
+            foreach (var e in _seats.Values.Where(v => v.Cab.Equals(cab)))
+                e.HeldUntilMs = nowMs + Math.Max(0, holdMs);
     }
 
     public IReadOnlyList<SeatHolder> Snapshot()
