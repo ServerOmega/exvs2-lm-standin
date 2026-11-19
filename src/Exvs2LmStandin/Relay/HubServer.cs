@@ -101,7 +101,7 @@ public sealed class HubServer : IAsyncDisposable
     private string? _savedState;
 
     /// <summary>One seat in the seat-state file.</summary>
-    public sealed record SavedSeat(string Lm, string Relay, string? RelayFrom, string Ip, ushort Port, DateTime SinceUtc, bool Reserved = false);
+    public sealed record SavedSeat(string Lm, string Relay, string? RelayFrom, string Ip, ushort Port, DateTime SinceUtc, bool Reserved = false, int? Seat = null);
     public sealed record SavedSeats(int V, DateTime WrittenUtc, List<SavedSeat> Seats);
 
     private SavedSeats Snapshot()
@@ -111,8 +111,8 @@ public sealed class HubServer : IAsyncDisposable
             lock (lm.Gate)
             {
                 Prune(lm);
-                foreach (var c in lm.Cabs) list.Add(new SavedSeat(lm.Def.Id, c.Session.Name, c.Session.RemoteIp?.ToString(), c.Ip.ToString(), c.Port, c.SinceUtc));
-                foreach (var h in lm.Held) list.Add(new SavedSeat(lm.Def.Id, h.Relay, h.RelayFrom?.ToString(), h.Ip.ToString(), h.Port, h.SinceUtc, h.Reserved));
+                foreach (var c in lm.Cabs) list.Add(new SavedSeat(lm.Def.Id, c.Session.Name, c.Session.RemoteIp?.ToString(), c.Ip.ToString(), c.Port, c.SinceUtc, Seat: c.Seat));
+                foreach (var h in lm.Held) list.Add(new SavedSeat(lm.Def.Id, h.Relay, h.RelayFrom?.ToString(), h.Ip.ToString(), h.Port, h.SinceUtc, h.Reserved, h.Seat));
             }
         return new SavedSeats(1, DateTime.UtcNow, list);
     }
@@ -165,7 +165,7 @@ public sealed class HubServer : IAsyncDisposable
             lock (lm.Gate)
             {
                 if (lm.Held.Any(h => h.Relay == x.Relay && h.Ip.Equals(ip) && h.Port == x.Port)) continue;
-                lm.Held.Add(new HeldSeat(TunnelConnection.Safe(x.Relay), from, ip, x.Port, Exvs2LmStandin.Session.SeatGuard.SeatOf(x.Port), x.SinceUtc, NowMs + _o.SeatHoldMs, x.Reserved));
+                lm.Held.Add(new HeldSeat(TunnelConnection.Safe(x.Relay), from, ip, x.Port, x.Seat ?? Exvs2LmStandin.Session.SeatGuard.SeatOf(x.Port), x.SinceUtc, NowMs + _o.SeatHoldMs, x.Reserved));
                 n++;
             }
         }
@@ -247,8 +247,9 @@ public sealed class HubServer : IAsyncDisposable
         public ushort Port { get; } = port;
         public LmApplication App { get; } = app;
         public RelaySession Session { get; } = session;
-        /// <summary>The cab's own seat 1-16 (session port 48000 + seat), null for other ports.</summary>
-        public int? Seat { get; } = Exvs2LmStandin.Session.SeatGuard.SeatOf(port);
+        /// <summary>The cab's seat 1-16: what the cab itself says (cab id, ULG 9 terminal index) once it has said it;
+        /// until then its session port (48000 + seat), which is only the seat the game started with. Under lm.Gate.</summary>
+        public int? Seat { get; set; } = Exvs2LmStandin.Session.SeatGuard.SeatOf(port);
         public DateTime SinceUtc { get; } = since ?? DateTime.UtcNow;
     }
 
@@ -347,6 +348,7 @@ public sealed class HubServer : IAsyncDisposable
             case TunnelType.App:
             {
                 if (!s.Cabs.TryGetValue(m.Key, out var cab)) { _o.Debug($"relay '{s.Name}': message for unknown cab {m.Key}"); break; }
+                if (!SeatSaid(s, cab, m.Kind, m.Payload!)) break;
                 var outs = cab.App.Handle(m.Kind, m.Payload!, out var ev, out var ulgId);
                 if (ev is CabEvent.CardInserted) _o.Info($"relay '{s.Name}': cab {m.Key} card inserted");
                 else if (ev is CabEvent.ExitSave) _o.Info($"relay '{s.Name}': cab {m.Key} test menu Exit & Save");
@@ -384,6 +386,7 @@ public sealed class HubServer : IAsyncDisposable
                 // its relay replays the last hello / terminal / status / card so the LM state matches. The cab
                 // already had its answers, so nothing is sent back and nothing fans out.
                 if (!s.Cabs.TryGetValue(m.Key, out var cab)) { _o.Debug($"relay '{s.Name}': resync for unknown cab {m.Key}"); break; }
+                if (!SeatSaid(s, cab, m.Kind, m.Payload!)) break;
                 cab.App.Handle(m.Kind, m.Payload!, out var ev, out _);
                 if (ev is CabEvent.CardInserted) _o.Info($"relay '{s.Name}': cab {m.Key} resynced (card already in)");
                 break;
@@ -476,6 +479,60 @@ public sealed class HubServer : IAsyncDisposable
         s.Lm = null;
     }
 
+    /// <summary>"cab K refused: seat N is taken by cab J (since ...)" for the hub journal.</summary>
+    private static string TakenBy(HubCab holder, RelaySession asking, int seat) =>
+        $"seat {seat} is taken by cab {holder.Key}{(SameRelay(holder.Session, asking) ? $" ({holder.Ip})" : $" on '{holder.Session.Name}'")} (since {holder.SinceUtc:HH:mm:ss} UTC)";
+
+    /// <summary>
+    /// The cab said which seat it is on (ULG 9 terminal index). That is its real seat: after a test-menu
+    /// Exit &amp; Save to another TERMINAL No. the cab keeps its old session port, so the port-derived seat is stale.
+    /// A seat a live cab already holds (same home on any LM; any home on a shared LM) is refused under Keep, like a
+    /// second cab at boot. False: the cab was refused (drop the message).
+    /// </summary>
+    private bool SeatSaid(RelaySession s, HubCab cab, byte kind, byte[] payload)
+    {
+        if (Exvs2LmStandin.Session.CabSeat.FromTerminalIndex(kind, payload) is not int said) return true;
+        var lm = s.Lm;
+        if (lm is null) return true;
+        var shared = lm.Def.Sharing == LmSharing.SharedExperimental;
+        HubCab? holder, evicted = null;
+        int? was;
+        lock (lm.Gate)
+        {
+            was = cab.Seat;
+            if (was == said) return true;
+            if (!lm.Cabs.Contains(cab)) return false; // refused or replaced meanwhile
+            holder = lm.Cabs.FirstOrDefault(c => !ReferenceEquals(c, cab) && c.Seat == said && (shared || SameRelay(c.Session, s)));
+            if (holder is not null && lm.Def.SeatConflict == Exvs2LmStandin.Session.SeatConflictPolicy.Keep)
+            {
+                lm.Cabs.Remove(cab);
+                s.Cabs.TryRemove(cab.Key, out _);
+            }
+            else
+            {
+                if (holder is not null) { lm.Cabs.Remove(holder); evicted = holder; }
+                cab.Seat = said;
+                // Seats this home was holding with that number (reconnecting / reserved) are this cab's now.
+                lm.Held.RemoveAll(h => h.Seat == said && SameRelay(h, s));
+                holder = null;
+            }
+        }
+        if (holder is not null)
+        {
+            var why = TakenBy(holder, s, said);
+            _o.Info($"relay '{s.Name}': cab {cab.Key} ({cab.Ip}) refused: {why}; keeping that cab");
+            s.Send(TunnelMessage.Data(TunnelType.CabRefused, Encoding.UTF8.GetBytes($"{why}; keeping that cab. Give this cab another TERMINAL No."), cab.Key));
+            return false;
+        }
+        if (evicted is not null && evicted.Session.Cabs.TryRemove(evicted.Key, out _))
+        {
+            _o.Info($"LM '{lm.Def.Id}': seat {said} taken over by cab {cab.Key} on '{s.Name}'; cab {evicted.Key} on '{evicted.Session.Name}' dropped (seatConflict = replace)");
+            evicted.Session.Send(TunnelMessage.Data(TunnelType.CabRefused, Encoding.UTF8.GetBytes($"seat {said} was taken over by a cab on '{s.Name}' (seatConflict = replace)"), evicted.Key));
+        }
+        _o.Info($"relay '{s.Name}': cab {cab.Key} is on seat {said}{(was is int w ? $" (its session port says {w}: TERMINAL No. changed since the game started)" : "")}");
+        return true;
+    }
+
     private static void FreeSeat(HubCab c)
     {
         var lm = c.Session.Lm;
@@ -499,6 +556,7 @@ public sealed class HubServer : IAsyncDisposable
         var addr = m.Address!;
         HubCab? evicted = null;
         HubCab cab;
+        ushort? sameAs = null;
         // One decision under one lock: whether this cab may have the seat, and taking it. (Two separate
         // locks let another relay's cab slip into the seat between "take back my held seat" and "check
         // the seat", and the held seat was then lost.)
@@ -507,11 +565,16 @@ public sealed class HubServer : IAsyncDisposable
             Prune(lm);
             // The same cab under an older key on this relay (the relay re-announces it after a reconnect
             // of the cab's link): it gives way, so it doesn't count twice or block its own seat.
+            // Same IP and port = same cab: after Exit & Save the relay announces it under a new key. The old entry is
+            // retired here (its CabDown comes after), never counted twice. A restart on a new port: the relay sends CabDown.
             var replaced = s.Cabs.Values.Where(c => c.Key == m.Key || (c.Ip.Equals(addr) && c.Port == m.Port)).ToList();
             if (s.Cabs.Count - replaced.Count >= _o.MaxCabsPerRelay) { Refuse("too many cabs on this relay"); return; }
             var mine = lm.Held.FirstOrDefault(h => SameRelay(h, s) && h.Matches(addr, m.Port));
-            var since = mine?.SinceUtc ?? replaced.FirstOrDefault(c => c.Ip.Equals(addr) && c.Port == m.Port)?.SinceUtc;
+            var prev = replaced.FirstOrDefault(c => c.Ip.Equals(addr) && c.Port == m.Port);
+            var since = mine?.SinceUtc ?? prev?.SinceUtc;
             cab = new HubCab(m.Key, addr, m.Port, new LmApplication(s.LanIp, 48000, lm.Def.Serial ?? _o.Serial, _o.Now), s, since);
+            if (prev is not null) cab.Seat = prev.Seat; // keeps the seat it said, until it says another
+            sameAs = prev?.Key;
 
             // The same relay reconnected before the hub noticed its old connection died (tunnel stall):
             // the old entry for this very cab is stale, so it gives way instead of blocking its own seat.
@@ -532,7 +595,7 @@ public sealed class HubServer : IAsyncDisposable
                 : null;
             if (holder is not null && lm.Def.SeatConflict == Exvs2LmStandin.Session.SeatConflictPolicy.Keep)
             {
-                Refuse($"seat {cab.Seat} on shared LM '{lm.Def.Id}' is already used by a cab on '{holder.Session.Name}' (since {holder.SinceUtc:HH:mm} UTC); keeping that cab. Give this cab another seat number");
+                Refuse($"{TakenBy(holder, s, cab.Seat!.Value)} on shared LM '{lm.Def.Id}'; keeping that cab. Give this cab another TERMINAL No.");
                 return;
             }
             var freed = replaced.Count(c => lm.Cabs.Contains(c)) + (stale is not null ? 1 : 0) + (mine is not null ? 1 : 0) + (holder is not null ? 1 : 0);
@@ -560,7 +623,7 @@ public sealed class HubServer : IAsyncDisposable
             _o.Info($"LM '{lm.Def.Id}': seat {cab.Seat} taken over by relay '{s.Name}'; cab on '{evicted.Session.Name}' dropped (seatConflict = replace)");
             evicted.Session.Send(TunnelMessage.Data(TunnelType.CabRefused, Encoding.UTF8.GetBytes($"seat {cab.Seat} was taken over by a cab on '{s.Name}' (seatConflict = replace)"), evicted.Key));
         }
-        _o.Info($"relay '{s.Name}': cab {m.Key} up ({m.Address}) on LM '{lm.Def.Id}'{(cab.Seat is int st ? $" seat {st}" : "")}");
+        _o.Info($"relay '{s.Name}': cab {m.Key} up ({m.Address}) on LM '{lm.Def.Id}'{(cab.Seat is int st ? $" seat {st}" : "")}{(sameAs is ushort was && was != m.Key ? $" (same cab as cab {was}, re-registered; cab {was} retired)" : "")}");
     }
 
     /// <summary>

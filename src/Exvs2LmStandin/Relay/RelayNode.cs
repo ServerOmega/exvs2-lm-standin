@@ -127,6 +127,9 @@ public sealed class RelayNode : IAsyncDisposable
     private readonly Dictionary<IPAddress, long> _otherLmWarned = new();
     private readonly Dictionary<string, long> _seatWarned = new();
     private Exvs2LmStandin.Session.SeatGuard _seats = null!;
+    /// <summary>The seat each cab (by session endpoint) last said it has, and how sure: 2 = a terminal index (discovery
+    /// announce, ULG 9), 1 = its cab id. Wins over the session port, which only shows the seat the game started with.</summary>
+    private readonly Dictionary<string, (int Seat, int Rank)> _announcedSeat = new();
 
     public RelayNode(RelayOptions options)
     {
@@ -145,17 +148,48 @@ public sealed class RelayNode : IAsyncDisposable
     private IReadOnlyList<IPAddress> LiveLinksOnSeat(int seat)
     {
         lock (_lock)
-            return _cabs.Values.Where(c => c.Link.IsEstablished && Exvs2LmStandin.Session.SeatGuard.SeatOf(c.Link.Peer) == seat)
+            return _cabs.Values.Where(c => c.Link.IsEstablished && SeatFor(c.Link.Peer) == seat)
                 .Select(c => c.Link.Peer.Address.IsIPv4MappedToIPv6 ? c.Link.Peer.Address.MapToIPv4() : c.Link.Peer.Address).ToList();
     }
 
     /// <summary>Seats taken on this LAN right now (1-16), with the cab holding each.</summary>
     public IReadOnlyList<Exvs2LmStandin.Session.SeatHolder> TakenSeats => _seats.Snapshot();
 
-    /// <summary>Seat check for a cab endpoint. False = ignore it (another live cab holds the seat). Logs once a minute per seat and cab.</summary>
-    private bool SeatAllows(IPEndPoint cab, bool claim)
+    private static IPAddress Norm(IPAddress a) => a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a;
+
+    private static string EpKey(IPEndPoint ep) => new IPEndPoint(Norm(ep.Address), ep.Port).ToString();
+
+    /// <summary>The cab's seat: what it last announced (terminal index, else cab id), else its session port.</summary>
+    private int? SeatFor(IPEndPoint cab)
     {
-        var d = claim ? _seats.Claim(cab, Now) : _seats.Peek(cab, Now);
+        lock (_announcedSeat) if (_announcedSeat.TryGetValue(EpKey(cab), out var s)) return s.Seat;
+        return Exvs2LmStandin.Session.SeatGuard.SeatOf(cab);
+    }
+
+    /// <summary>Remembers the seat a cab announced (a terminal index always counts; a cab id only while no index is
+    /// known). True when the cab's seat changed.</summary>
+    private bool LearnSeat(IPEndPoint cab, int seat, int rank)
+    {
+        lock (_announcedSeat)
+        {
+            var key = EpKey(cab);
+            if (_announcedSeat.TryGetValue(key, out var was) && (was.Rank > rank || was.Seat == seat))
+            {
+                if (was.Seat == seat && rank > was.Rank) _announcedSeat[key] = (seat, rank);
+                return false;
+            }
+            var before = was.Rank > 0 ? was.Seat : Exvs2LmStandin.Session.SeatGuard.SeatOf(cab);
+            _announcedSeat[key] = (seat, rank);
+            return before != seat;
+        }
+    }
+
+    /// <summary>Seat check for a cab endpoint. False = ignore it (another live cab holds the seat). Logs once a minute per seat and cab.</summary>
+    private bool SeatAllows(IPEndPoint cab, bool claim) => SeatAllows(cab, SeatFor(cab), claim);
+
+    private bool SeatAllows(IPEndPoint cab, int? seat, bool claim)
+    {
+        var d = claim ? _seats.Claim(cab, seat, Now) : _seats.Peek(cab, seat, Now);
         if (d.Verdict == Exvs2LmStandin.Session.SeatVerdict.Allow || d.Holder is null) return true;
         if (d.Verdict == Exvs2LmStandin.Session.SeatVerdict.Refuse)
         {
@@ -165,7 +199,7 @@ public sealed class RelayNode : IAsyncDisposable
                 if (_seatWarned.TryGetValue(key, out var at) && Now - at < 60_000) return false;
                 _seatWarned[key] = Now;
             }
-            _o.Warn($"seat {d.Seat} is already used by the cab at {d.Holder.Address} (since {d.HolderSince?.ToLocalTime():HH:mm:ss}); ignoring the second cab at {cab.Address}. Give one of them another seat number in its test menu.");
+            _o.Warn(SeatRefusedText(cab, d));
             return false;
         }
         if (!claim) return true;
@@ -182,6 +216,10 @@ public sealed class RelayNode : IAsyncDisposable
         _o.Warn($"seat {d.Seat} taken over by the cab at {cab.Address}; dropped the cab at {d.Holder.Address} (seat conflict = replace)");
         return true;
     }
+
+    /// <summary>"cab X refused: seat N is taken by cab Y (since ...)", for the relay console.</summary>
+    public static string SeatRefusedText(IPEndPoint cab, Exvs2LmStandin.Session.SeatDecision d) =>
+        $"cab {Norm(cab.Address)} refused: seat {d.Seat} is taken by cab {Norm(d.Holder!.Address)} (since {d.HolderSince?.ToLocalTime():HH:mm:ss}); keeping that cab, ignoring this one. Give one of them another TERMINAL No. in its test menu.";
 
     public ushort SessionPort { get; private set; }
     public bool HubConnected => _tunnel is not null;
@@ -275,6 +313,8 @@ public sealed class RelayNode : IAsyncDisposable
         }
 
         var cabSession = new IPEndPoint(announce.Address, announce.SessionPort != 0 ? announce.SessionPort : (ushort)(48001 + announce.TerminalIndex));
+        // The announce carries the cab's current terminal index (its session port may still be the one it started with).
+        if (Exvs2LmStandin.Session.CabSeat.FromIndex(announce.TerminalIndex) is int announced) LearnSeat(cabSession, announced, 2);
         if (!SeatAllows(cabSession, claim: false)) return; // seat held by another live cab: stay silent
         var reply = _discovery.TryBuildReply(data, out var cab);
         if (reply is null || cab is null || _discoverySocket is null) return;
@@ -284,7 +324,15 @@ public sealed class RelayNode : IAsyncDisposable
 
     private async Task OnSession(IPEndPoint from, byte[] data)
     {
-        if (!SeatAllows(from, claim: true)) return;
+        if (!SeatAllows(from, claim: true))
+        {
+            // A cab that was linked and has now moved onto a taken seat: retire its link right away.
+            var gone = new List<TunnelMessage>();
+            lock (_lock) if (_cabs.TryGetValue(from.ToString(), out var linked)) DropRefused(linked, from, gone);
+            foreach (var g in gone) SendToHub(g);
+            return;
+        }
+        var refusedNow = false;
         var sends = new List<byte[]>();
         var toHub = new List<TunnelMessage>();
         lock (_lock)
@@ -292,6 +340,19 @@ public sealed class RelayNode : IAsyncDisposable
             if (!_cabs.TryGetValue(from.ToString(), out var cab))
             {
                 if (_cabs.Count >= 64) return;
+                // A link from the same IP on another port while the old one has gone quiet: that cab's game restarted
+                // on a new session port. Its old link is gone now, not when it times out, so it doesn't count twice on
+                // the hub (seat counts, "cabs" in the web UI). Two live links on one IP are two cabs and both stay.
+                foreach (var (oldKey, old) in _cabs.Where(kv => Norm(kv.Value.Link.Peer.Address).Equals(Norm(from.Address))
+                             && Now - kv.Value.Link.LastActivityMs >= _seats.RestartQuietMs).ToList())
+                {
+                    _cabs.Remove(oldKey);
+                    _seats.Release(old.Link.Peer);
+                    lock (_announcedSeat) _announcedSeat.Remove(EpKey(old.Link.Peer));
+                    if (old.Up) { _byKey.Remove(old.Key); toHub.Add(TunnelMessage.CabDown(old.Key)); }
+                    if (old.StaleKey is ushort osk) toHub.Add(TunnelMessage.CabDown(osk));
+                    _o.Info($"cab {from.Address} restarted on a new session port; its old link is gone");
+                }
                 cab = new RelayCab { Link = new CabLink(from), Local = NewLocalApp() };
                 _cabs[from.ToString()] = cab;
             }
@@ -316,12 +377,26 @@ public sealed class RelayNode : IAsyncDisposable
                 _byKey[cab.Key] = cab;
                 toHub.Add(TunnelMessage.CabUp(cab.Key, from.Address, (ushort)from.Port));
                 if (cab.StaleKey is ushort sk) { toHub.Add(TunnelMessage.CabDown(sk)); cab.StaleKey = null; }
-                var seat = Exvs2LmStandin.Session.SeatGuard.SeatOf(from);
+                var seat = SeatFor(from);
                 _o.Info($"cab {from.Address} joined{(seat is int st ? $" (seat {st})" : "")}");
             }
 
             foreach (var m in input.Messages)
             {
+                // The cab says which seat it is on (cab id, ULG 9 index). After a test-menu Exit & Save to another
+                // TERMINAL No. that is the new seat, while the session port stays the old one: check it again.
+                var byIndex = Exvs2LmStandin.Session.CabSeat.FromTerminalIndex(m.Kind, m.Payload);
+                var said = byIndex ?? Exvs2LmStandin.Session.CabSeat.FromCabIdIn(m.Kind, m.Payload, from.Address);
+                if (said is int seatSaid && LearnSeat(from, seatSaid, byIndex is null ? 1 : 2))
+                {
+                    if (!SeatAllows(from, seatSaid, claim: true))
+                    {
+                        DropRefused(cab, from, toHub);
+                        refusedNow = true;
+                        break;
+                    }
+                    _o.Info($"cab {from.Address} is on seat {seatSaid}");
+                }
                 var slot = LmApplication.ResyncSlot(m.Kind, m.Payload);
                 if (slot >= 0) cab.Last[slot] = (m.Kind, m.Payload);
                 if (m.Kind == 4 && _o.LocalClock)
@@ -346,8 +421,19 @@ public sealed class RelayNode : IAsyncDisposable
             }
         }
 
-        foreach (var d in sends) await SendUdp(d, from);
+        if (!refusedNow) foreach (var d in sends) await SendUdp(d, from);
         foreach (var t in toHub) SendToHub(t);
+    }
+
+    /// <summary>A linked cab moved onto a seat another live cab holds (Keep): forget its link and tell the hub it is
+    /// down. Its next packets are ignored by the seat check, like a cab refused at discovery (call under _lock).</summary>
+    private void DropRefused(RelayCab cab, IPEndPoint from, List<TunnelMessage> toHub)
+    {
+        _cabs.Remove(from.ToString());
+        _seats.Release(from);
+        if (cab.Up) { _byKey.Remove(cab.Key); toHub.Add(TunnelMessage.CabDown(cab.Key)); cab.Up = false; }
+        if (cab.StaleKey is ushort sk) { toHub.Add(TunnelMessage.CabDown(sk)); cab.StaleKey = null; }
+        toHub.RemoveAll(t => t.Type == TunnelType.App && t.Key == cab.Key);
     }
 
     private LmApplication NewLocalApp() => new(_o.LanIp, 48000);
@@ -400,6 +486,7 @@ public sealed class RelayNode : IAsyncDisposable
                         {
                             _cabs.Remove(key);
                             _seats.Release(cab.Link.Peer);
+                            lock (_announcedSeat) _announcedSeat.Remove(EpKey(cab.Link.Peer));
                             if (cab.Up) { _byKey.Remove(cab.Key); gone.Add(TunnelMessage.CabDown(cab.Key)); }
                             if (cab.StaleKey is ushort sk) gone.Add(TunnelMessage.CabDown(sk));
                             _o.Info($"cab {cab.Link.Peer.Address} left (no packets for {_o.IdleSeconds} s)");
