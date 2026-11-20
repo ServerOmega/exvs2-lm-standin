@@ -761,6 +761,23 @@ public partial class MultiLmEndToEndTests
     }
 
     [Fact]
+    public async Task CabLinks_ReportQuietTimeAndDropCountdown_ThenClear()
+    {
+        // [2026-11-20] The Client's import guard shows "cab on Seat 4 drops in N s" from this.
+        var net = NextIp();
+        await using var rig = Start(Catalog());
+        var r = await rig.Relay(net + "1", lm: "casual", idleSeconds: 2);
+        var c = await Cab(r, net + "1", net + "11", 4);
+        Assert.True(await Until(() => r.CabCount == 1), rig.All());
+        var live = r.CabLinks().Single();
+        Assert.Equal(net + "11", live.Address);
+        Assert.InRange(live.DropsInMs, 1, 2000);
+        await c.DisposeAsync();
+        Assert.True(await Until(() => r.CabLinks().SingleOrDefault() is { QuietMs: >= 500 } q && q.DropsInMs <= 1500, 3000), rig.All());
+        Assert.True(await Until(() => r.CabLinks().Count == 0 && r.CabCount == 0, 4000), rig.All());
+    }
+
+    [Fact]
     public async Task LastCabLeaves_KeepaliveContinues()
     {
         // Live bug 2026-11-18: after the only cab went idle the hub keepalive looked like it died
