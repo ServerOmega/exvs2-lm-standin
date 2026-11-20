@@ -639,7 +639,7 @@ public sealed class RelayNode : IAsyncDisposable
                 foreach (var (k, kind, p) in flush) SendToHub(TunnelMessage.App(k, kind, p));
                 attempt = 0;
                 announcedDown = false;
-                _o.Info($"connected to hub {_o.HubHost}:{_o.HubPort}");
+                _o.Info($"connected to the hub (port {_o.HubPort})");
                 await RunTunnel(conn);
                 _o.Warn("hub connection closed");
             }
@@ -656,7 +656,7 @@ public sealed class RelayNode : IAsyncDisposable
             {
                 var what = Describe(ex);
                 if (!announcedDown || (ex is TunnelAuthException && what != lastDownReason))
-                    _o.Warn($"hub {_o.HubHost}:{_o.HubPort} unavailable: {Describe(ex)}{(_o.LocalFallback ? "; answering cabs locally until it is back" : "")}");
+                    _o.Warn($"hub (port {_o.HubPort}) unavailable: {Describe(ex)}{(_o.LocalFallback ? "; answering cabs locally until it is back" : "")}");
                 announcedDown = true;
                 lastDownReason = what;
             }
