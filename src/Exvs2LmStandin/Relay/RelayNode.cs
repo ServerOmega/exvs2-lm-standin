@@ -240,6 +240,17 @@ public sealed class RelayNode : IAsyncDisposable
     public double? LastRttMs { get; private set; }
     public LinkQuality Link { get; } = new();
     public int CabCount { get { lock (_lock) return _cabs.Values.Count(c => c.Link.IsEstablished); } }
+    /// <summary>[2026-11-20] Connected cabs with how long each has been quiet and when the idle sweep drops it
+    /// (IdleSeconds after its last packet). A closed cab stays in <see cref="CabCount"/> until then.</summary>
+    public IReadOnlyList<CabLinkInfo> CabLinks()
+    {
+        lock (_lock)
+            return _cabs.Values.Where(c => c.Link.IsEstablished).Select(c =>
+            {
+                var quiet = Math.Max(0, Now - c.Link.LastActivityMs);
+                return new CabLinkInfo(Norm(c.Link.Peer.Address).ToString(), SeatFor(c.Link.Peer), quiet, Math.Max(0, _o.IdleSeconds * 1000L - quiet));
+            }).ToList();
+    }
     public long LocalAnswers;
     public long HubAnswers;
 
@@ -886,3 +897,7 @@ public sealed class RelayNode : IAsyncDisposable
         if (_fromHub is not null) await _fromHub.DisposeAsync();
     }
 }
+
+/// <summary>[2026-11-20] One connected cab: address, seat (if known), ms since its last packet, ms until the idle drop.</summary>
+public sealed record CabLinkInfo(string Address, int? Seat, long QuietMs, long DropsInMs);
+
