@@ -251,6 +251,50 @@ public sealed class RelayNode : IAsyncDisposable
                 return new CabLinkInfo(Norm(c.Link.Peer.Address).ToString(), SeatFor(c.Link.Peer), quiet, Math.Max(0, _o.IdleSeconds * 1000L - quiet));
             }).ToList();
     }
+    /// <summary>[2026-11-20] The cab on <paramref name="seat"/> has closed (its game process exited): free the seat now
+    /// instead of after the idle timeout and the idle hold, drop its link and tell the hub at once (no delayed CabDown).
+    /// <paramref name="ip"/>, when given, must be the holder's IP, so a seat that another PC's cab took over is left alone.
+    /// Returns the number of seats freed (0 when nothing held it).</summary>
+    public int ReleaseSeat(int seat, IPAddress? ip = null)
+    {
+        var gone = new List<TunnelMessage>();
+        var freed = 0;
+        lock (_lock)
+        {
+            foreach (var h in _seats.Snapshot().Where(x => x.Seat == seat && (ip is null || Norm(x.Cab.Address).Equals(Norm(ip)))).ToList())
+            {
+                _seats.Release(h.Cab);
+                freed++;
+                lock (_announcedSeat) _announcedSeat.Remove(EpKey(h.Cab));
+                foreach (var (key, cab) in _cabs.Where(kv => kv.Value.Link.Peer.Equals(h.Cab)).ToList())
+                {
+                    _cabs.Remove(key);
+                    if (cab.Up) { _byKey.Remove(cab.Key); gone.Add(TunnelMessage.CabDown(cab.Key)); cab.Up = false; }
+                    if (cab.StaleKey is ushort sk) { gone.Add(TunnelMessage.CabDown(sk)); cab.StaleKey = null; }
+                }
+                foreach (var d in _idleDowns.Where(x => Norm(x.Ip).Equals(Norm(h.Cab.Address)) && x.Port == h.Cab.Port).ToList())
+                {
+                    _idleDowns.Remove(d);
+                    gone.Add(TunnelMessage.CabDown(d.Key));
+                }
+            }
+        }
+        foreach (var t in gone) SendToHub(t);
+        if (freed > 0) _o.Info($"seat {seat} freed: its cab closed");
+        return freed;
+    }
+
+    /// <summary>[2026-11-20] True when a live (counted) link holds <paramref name="seat"/>; false for a seat only kept by
+    /// the idle hold after its cab went quiet.</summary>
+    public bool SeatLinked(int seat)
+    {
+        lock (_lock)
+        {
+            var holders = _seats.Snapshot().Where(x => x.Seat == seat).Select(x => x.Cab).ToList();
+            return _cabs.Values.Any(c => holders.Any(h => h.Equals(c.Link.Peer)));
+        }
+    }
+
     public long LocalAnswers;
     public long HubAnswers;
 

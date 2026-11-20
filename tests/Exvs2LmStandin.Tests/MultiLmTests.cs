@@ -778,6 +778,29 @@ public partial class MultiLmEndToEndTests
     }
 
     [Fact]
+    public async Task ReleaseSeat_FreesAtOnce_AndTellsTheHub_WithoutWaitingForIdle()
+    {
+        // [2026-11-20] The Client calls this when a cab's game process exits: the seat must not stay taken for the idle timeout.
+        var net = NextIp();
+        await using var rig = Start(Catalog());
+        var r = await rig.Relay(net + "1", lm: "casual", idleSeconds: 60);
+        var c = await Cab(r, net + "1", net + "11", 4);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 1 && r.TakenSeats.Count == 1), rig.All());
+        var seat = r.TakenSeats.Single().Seat;
+        Assert.True(r.SeatLinked(seat));
+        await c.DisposeAsync();   // the game process exited: no more packets
+        await Task.Delay(300);
+        Assert.Equal(0, r.ReleaseSeat(seat, System.Net.IPAddress.Parse(net + "99")));   // another IP's cab: left alone
+        Assert.Single(r.TakenSeats);
+        Assert.Equal(1, r.ReleaseSeat(seat, System.Net.IPAddress.Parse(net + "11")));
+        Assert.Empty(r.TakenSeats);
+        Assert.False(r.SeatLinked(seat));
+        Assert.Equal(0, r.CabCount);
+        Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 0, 3000), rig.All());
+        Assert.Equal(0, r.ReleaseSeat(seat));
+    }
+
+    [Fact]
     public async Task LastCabLeaves_KeepaliveContinues()
     {
         // Live bug 2026-11-18: after the only cab went idle the hub keepalive looked like it died
