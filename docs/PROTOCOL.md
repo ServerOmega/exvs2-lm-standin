@@ -287,23 +287,89 @@ that with stand-ins is untested, and two LMs on one LAN caused error 21-11 in an
 ## 5. LM test-mode settings inside the boot messages
 
 The real LM keeps its settings in `29/testmode_lm.json` (`svd1` header, then a flat JSON map of
-`.TestModeParam.*` paths to `{value, type}`). Comparing that file with the captured replies shows
-the LM sends its operator settings to every cab in the **boot info reply (ULG 10, 1136 B)**:
+`.TestModeParam.*` paths to `{value, type}`). It sends its operator settings ("GAME PCBs SETTING",
+`gameServerPcb.settingFile[0..4]`) to every cab in the **boot info reply (ULG 10r, 1136 B)**, and
+repeats part of them in the **terminal table (ULG 9r)**. `lmSettings` (README) patches these bytes;
+`src/Exvs2LmStandin/Lm/LmBootSettings.cs` holds the offsets.
 
-- `gameServerPcb.settingFile[0..4]` ("GAME PCBs SETTING"): five 0x9c (156 B) records. Record *n*
-  starts at payload offset `-24 + 156*n` (the first 24 B of record 0 fall inside the ULG header).
-  Field offsets in a record, all u32/i32 LE:
-  `+28 attractSound, +32 battleBgm, +36 continueCost, +40 plusCoinCost, +44 startCost,
-  +48 timeRentalCost, +52 totalConnectionNum, +56 networkGroup, +60 useSettingType`, then three
-  40 B groups at `+64/+104/+144`: `+0 connectionNum, +4 battleMode, +8 cpuMode, +12 trainingMode,
-  +36 freePlay` (other group fields: timeRental, eventBattleRule, eventStageSelect,
-  eventMatchingWaitType, lanBattleTimeLimit; exact slots not yet pinned because they are 0).
-  Record 4 on the test PC (battleMode 6, cpuMode 1, trainingMode 2, freePlay 1,
-  useSettingType 2) matches these offsets exactly.
-- After the records (+784 on): a block matching `coin.*` (costs 1/1/1, time rental 5,
-  remoteSetup 1), then values matching `livemonitor.tournamentSetting` (entryMaxTeam 16 at
-  +1040, live 1, entryHour/startHour -1, sound 2) and 16 at +1084 (likely
-  `closeTimeSetting.timezone`). These are inferred from one capture and need a diff to confirm.
+### 5.1 Layout (re-derived 2026-11-21)
+
+Evidence: the 10r/9r templates (capture 2026-11-17 13:36 PT) against that LM's
+`29/testmode_lm.json` (written 12:15 PT the same day, read-only), plus the string table of
+`vsac29_Release.exe` (the parser's key list, in order: `connectionNum, battleMode, cpuMode,
+trainingMode, timeRental, lanBattleTimeLimit, eventBattleRule, eventStageSelect,
+eventMatchingWaitType, freePlay`). All values are i32 LE.
+
+- `settingFile[n]` is a 156 B (0x9c) record at **10r offset 28 + 156·n** (n = 0..4, ends at 808).
+  Bytes 0-27 are the ULG header plus the unix time (+16).
+- **9r** carries 10r bytes 28-384 again at **232** (10r offset + 204): all of `settingFile[0]` and
+  the start of `[1]`; the rest of 9r is uninitialised LM memory.
+
+Record layout (offset inside the record):
+
+| Rec. off | Field | Captured (rec 0 / 1-3 / 4) | testmode_lm.json | Status |
+|---|---|---|---|---|
+| +0 | `totalConnectionNum` | 16 / 4 / 4 | 16 / 4 / 4 | **verified** (distinct values) |
+| +4 | `networkGroup` | 0 / -1 / -1 | 0 / -1 / -1 | verified offset; meaning unknown (not named in `lmSettings`) |
+| +8 | `useSettingType` | 0 / 0 / 2 | 0 / 0 / 2 | verified offset; meaning unknown (not named) |
+| +12 + 40·g | `group[g]` (g = 0..2), 40 B each: | | | |
+| &nbsp;&nbsp;+0 | `connectionNum` | 16,4,4 / 4,4,4 / 4,4,4 | same | **verified** |
+| &nbsp;&nbsp;+4 | `battleMode` | 0 / 0 / 6 (g0) | same | **verified** (rec 4) |
+| &nbsp;&nbsp;+8 | `cpuMode` | 0 / 0 / 1 (g0) | same | **verified** (rec 4) |
+| &nbsp;&nbsp;+12 | `trainingMode` | 0 / 0 / 2 (g0) | same | **verified** (rec 4) |
+| &nbsp;&nbsp;+16 | `timeRental` | 0 | 0 | inferred (key order; all 0) |
+| &nbsp;&nbsp;+20 | `lanBattleTimeLimit` | 0 | 0 | inferred (key order; all 0) |
+| &nbsp;&nbsp;+24 | `eventBattleRule` | 0 | 0 | inferred (key order; all 0) |
+| &nbsp;&nbsp;+28 | `eventStageSelect` | 0 | 0 | inferred (key order; all 0) |
+| &nbsp;&nbsp;+32 | `eventMatchingWaitType` | 0 | 0 | inferred (key order; all 0) |
+| &nbsp;&nbsp;+36 | `freePlay` | 0 / 0 / 1 (g0) | same | **verified** (rec 4) |
+| +132 | `attractSound` | 2 | 2 | verified by value (the only 2); not named |
+| +136 | `battleBgm` | 0 | 0 | verified by value; not named |
+| +140, +144, +148 | `coinCostSetting.startCost / plusCoinCost / continueCost` | 1, 1, 1 | 1, 1, 1 | block verified; **which is which is unproven** (all 1); order shown is the key-list order only |
+| +152 | `coinCostSetting.timeRentalCost` | 5 | 5 | verified by value (the only 5); not named |
+
+Why the record starts at `totalConnectionNum` (and not 24 B earlier, as an older version of this
+section said): 9r has record 0 at 232 with zeros before it, and its tail (2, 0, 1, 1, 1, 5) right
+after the third group at 364; in 10r the same 2, 0, 1, 1, 1, 5 tail closes record 4 at 784-807. The
+old reading put record 0's sound and cost fields inside the ULG header.
+
+The 9 group keys between `connectionNum` (+0) and `freePlay` (+36) exactly fill the 40 B group in
+the key-list order, and +0/+4/+8/+12/+36 are pinned by distinct captured values, so +16..+32 are
+very likely right, but nothing captured is non-zero there. They stay out of the named settings until
+a capture with non-zero values (for example a real LM with time rental or a LAN time limit set)
+confirms them.
+
+Which group a cab uses: the binary notes (lobbies `analysis/matchmaking.md` §7.2) say the cab picks
+one of three entries of the active `settingFile` by schedule (`defaultFile` / `config1` / `config2`);
+with the schedule all zero that is entry 0. The LM's `useSettingFile` is 0 and is not located on
+the wire, so `lmSettings` edits `settingFile[0]` only.
+
+`battleMode` values (lobbies `analysis/matchmaking.md` §7.2, from the jump table): 0 = WAN (online);
+1-6 = in-store/LAN paths. 7+ is not handled by the game.
+
+### 5.2 After the records (10r 808 on): not mapped
+
+Non-zero values: 808 = 1, 960 = 1, 964 = 1, 980 = 1, 1040 = 16, 1044 = 1, 1064 = -1, 1072 = -1,
+1084 = 16, 1096 = 2, 1100 = 1. They line up with `settingSchedule.available` (1),
+`settingShopMatching` (cpuBattle 1, streak 1), `livemonitor.tournamentSetting` (entryMaxTeam 16,
+live 1, entryHour/startHour -1, sound 2) and `closeTimeSetting.timezone` (16), but none is proven,
+and `lmSettings` does not touch them (`raw` is limited to 28-804). The `coin.*` block of
+`testmode_lm.json` (costs 1/1/1, time rental 5, `coin.freePlay` 0, remoteSetup 1) is **not**
+separately visible; an older version of this section read 784-807 as `coin.*`, but those bytes
+are record 4's tail. "Coins per credit" does not appear in any LM setting.
+
+ULG 16r (640 B) has 2, 0, 1, 1, 1, 5, 1 at 76-100, the same pattern as a record tail plus one value;
+not mapped and not patched.
+
+### 5.3 Needs a real-cab test
+
+Untested: whether a cab acts on any of these values from the LM (rather than its own
+`testmode_pcb.json`). Suggested test: one cab, `--lm-free-play 1`, restart the stand-in, reboot the
+cab, check the attract/credit screen; then `--lm-cpu-mode 1` / `--lm-training-mode 2`. Keep
+`battleMode` 0 (any other value selects in-store play and may stop online matching).
+
+### 5.4 Other notes
+
 - The terminal table (ULG 9) embeds the same records (record 0 totals at +232/+244).
 - Store name is **not** an LM setting and is not in any LM->cab message. Each cab reports
   `LocName`/`LocNick`/`PrefCode`/`Addr0`/`Addr1` itself in `RegisterPcb` to the card server;

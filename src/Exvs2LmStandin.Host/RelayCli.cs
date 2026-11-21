@@ -47,6 +47,8 @@ static class RelayCli
                                      60 s for the same cab, then freed
               --seat-conflict keep|replace   second cab on a taken seat: ignore it (default) or take over
               --no-fallback          don't answer cabs locally while the hub is unreachable
+              --lm-settings-file FILE  LM settings the local fallback sends at cab boot (JSON, the "lmSettings"
+                                     object from standin.json; docs/PROTOCOL.md §5). Hub LMs use "lmSettings" in --lms-file
               --remote-clock         send clock sync to the hub too (default: answered here)
               --allow-seat-change    let the web UI (through the hub) change this cab's terminal number;
                                      off by default. Only the terminal number, only while the cab is closed,
@@ -298,7 +300,11 @@ static class RelayCli
         hub.Start();
         info($"EXVS2 LM relay hub (EXPERIMENTAL) listening on TCP {listen.Address}:{hub.Port}. Stop with Ctrl+C.");
         foreach (var d in catalog.Lms)
+        {
             info($"  LM '{d.Id}' ({d.Name}): {(d.Public ? "public" : "private, join code")}, up to {d.MaxCabs} cabs{(d.Sharing == LmSharing.SharedExperimental ? ", SHARED (experimental)" : "")}{(d.Id == catalog.DefaultId ? ", default" : "")}");
+            info($"    LM settings sent at cab boot: {(d.LmSettings ?? new Exvs2LmStandin.Lm.LmBootSettings()).Summary()}");
+            if (d.LmSettings?.Raw is { Count: > 0 }) warn($"LM '{d.Id}': lmSettings.raw writes UNVERIFIED bytes; cabs may misbehave");
+        }
         if (card is null) info("  card sign-in: off (no --card-signin)");
         info(controlToken is null ? "  web seat changes: off (no --control-token-file)" : $"  web seat changes: on (seat held {IntOpt(a, "--seat-hold-s", 120, 0, 3600)} s after a change)");
         if (a.Contains("--inject-rtt-ms")) warn($"TEST: adding {IntOpt(a, "--inject-rtt-ms", 0, 0, 5000)} ms round trip");
@@ -306,6 +312,24 @@ static class RelayCli
         info("hub stopped");
         log.Dispose();
         return 0;
+    }
+
+    static Exvs2LmStandin.Lm.LmBootSettings? ReadLmSettings(string? file)
+    {
+        if (file is null) return null;
+        Exvs2LmStandin.Lm.LmBootSettings? s;
+        try
+        {
+            s = System.Text.Json.JsonSerializer.Deserialize<Exvs2LmStandin.Lm.LmBootSettings>(File.ReadAllText(file), new System.Text.Json.JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true, UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+                ReadCommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true,
+            });
+        }
+        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException) { throw new ArgumentException($"--lm-settings-file {file}: {ex.Message}"); }
+        if (s is null) return null;
+        if (s.Validate() is { Count: > 0 } errs) throw new ArgumentException($"--lm-settings-file {file}: " + string.Join("; ", errs));
+        return s.IsEmpty ? null : s;
     }
 
     static async Task<int> RunRelay(string[] a)
@@ -348,6 +372,7 @@ static class RelayCli
             LmCode = ReadCode(a),
             SeatConflict = Exvs2LmStandin.Session.SeatGuard.Parse(Opt(a, "--seat-conflict")),
             LocalFallback = !a.Contains("--no-fallback"),
+            LmSettings = ReadLmSettings(Opt(a, "--lm-settings-file")),
             LocalClock = !a.Contains("--remote-clock"),
             SeatChange = seatOpts,
             InjectRttMs = inject,
@@ -369,6 +394,8 @@ static class RelayCli
         }
         var idle = IntOpt(a, "--idle-s", RelayDefaults.IdleSeconds, 1, 3600);
         info($"EXVS2 LM relay (EXPERIMENTAL) ready on {lan}, hub {host}:{port}, LM {(Opt(a, "--lm") is { } l ? $"'{l}'" : "(hub default)")}. Cabs with no packets for {idle} s are dropped (seat held {RelayDefaults.SeatHoldMs / 1000} s for the same cab). Start your game now. Stop with Ctrl+C.");
+        if (Opt(a, "--lm-settings-file") is not null)
+            info($"Local fallback LM settings at cab boot: {(ReadLmSettings(Opt(a, "--lm-settings-file")) ?? new()).Summary()} (the hub's LM sends its own while connected)");
         if (inject > 0) warn($"TEST: adding {inject} ms round trip to the hub");
         info(SeatStatusLine(relay.SeatChanger));
         await WaitForStop();

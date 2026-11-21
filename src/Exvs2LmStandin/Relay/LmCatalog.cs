@@ -31,6 +31,8 @@ public sealed class LmDefinition
     /// <summary>LM serial sent to cabs on this LM (null = hub default). Never logged.</summary>
     public string? Serial { get; init; }
     public LmSharing Sharing { get; init; } = LmSharing.Isolated;
+    /// <summary>Operator settings this LM sends at cab boot (docs/PROTOCOL.md §5). Null = captured template.</summary>
+    public Exvs2LmStandin.Lm.LmBootSettings? LmSettings { get; init; }
     /// <summary>Shared LMs: a cab on another relay claims a seat number already in use. Keep = refuse the newcomer (default).</summary>
     public Exvs2LmStandin.Session.SeatConflictPolicy SeatConflict { get; init; } = Exvs2LmStandin.Session.SeatConflictPolicy.Keep;
 
@@ -86,6 +88,7 @@ public sealed class LmCatalog
         public string? SerialFile { get; set; }
         public string? Sharing { get; set; }
         public string? SeatConflict { get; set; }
+        public Exvs2LmStandin.Lm.LmBootSettings? LmSettings { get; set; }
     }
 
     private sealed class FileRoot
@@ -122,6 +125,8 @@ public sealed class LmCatalog
                 "shared-experimental" => LmSharing.SharedExperimental,
                 var other => throw new ArgumentException($"LM '{id}': sharing must be isolated or shared-experimental, not '{other}'"),
             };
+            if (f.LmSettings is { } ls && ls.Validate($"LM '{id}': lmSettings") is { Count: > 0 } lsErr)
+                throw new ArgumentException(string.Join("; ", lsErr));
             return new LmDefinition
             {
                 Id = id,
@@ -134,6 +139,7 @@ public sealed class LmCatalog
                 Serial = ReadFile(f.SerialFile),
                 Sharing = sharing,
                 SeatConflict = Exvs2LmStandin.Session.SeatGuard.Parse(f.SeatConflict),
+                LmSettings = f.LmSettings is { IsEmpty: false } s ? s : null,
             };
         });
         return new LmCatalog(lms, root.Default);

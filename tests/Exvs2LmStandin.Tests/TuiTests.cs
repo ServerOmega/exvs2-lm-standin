@@ -239,7 +239,7 @@ public class SettingsMenuTests
     public void Catalog_CoversEverySettingInTheConfigFile()
     {
         var keys = System.Text.Json.JsonDocument.Parse(new StandinConfig().ToJson()).RootElement.EnumerateObject().Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var catalog = SettingsCatalog.All.Select(s => s.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var catalog = SettingsCatalog.Everything.Select(s => s.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         Assert.Equal(keys.OrderBy(k => k), catalog.OrderBy(k => k));
         Assert.Equal(new[] { "listen", "seats" }, SettingsCatalog.Page(SettingPage.Basic).Select(s => s.Key));
     }

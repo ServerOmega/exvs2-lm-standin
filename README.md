@@ -126,11 +126,14 @@ Press **2**. The **Basic** page has the two things most people change:
 - Every change is checked first (a bad value is refused with the reason), then saved to
   `standin.json`. Your comments in the file are kept. The menu says **SAVED! Applied now.** or
   **SAVED! Restart the stand-in to use it.**
+- **L** opens the **LM settings** page: what the stand-in tells the cabs at boot (free play,
+  battle mode, CPU and training mode, cab counts). `template` = the value captured from a real LM.
+  These need a stand-in restart and a cab reboot.
 - **B** goes back a page; **0** returns to the main screen.
 
 Applied right away: announce interval, allowed cabs, log level, raw packet log, log size and
 count, colours, details. Needs a restart: IP address, seats, ports, group, session mode, LM
-serial file, log folder, headless.
+serial file, log folder, headless, LM settings (plus a cab reboot).
 
 ### Messages
 
@@ -223,10 +226,46 @@ Every setting (all of them are also on the settings menu's Advanced page):
 | `headless` | `false` | No screen or prompt (background runs) | `--headless` / `--interactive` |
 | `consoleColors` | `true` | Coloured full-screen display; `false` = plain text lines | `--no-color` |
 | `verbose` | `false` | Show technical lines (discovery, ports, sessions) on the screen | `--verbose` / `--details` |
+| `lmSettings` | `null` | LM settings sent to cabs at boot (see [LM settings](#lm-settings-sent-to-cabs)); `null` = the bytes captured from a real LM | `--lm-free-play`, `--lm-battle-mode`, ... |
 
 Changed in the next version: a missing `listen` now means `auto` (it used to be `127.0.0.1`), and
 `logLevel`/`rawPackets` default to `info`/`false` (they used to be `debug`/`true`). Files that set
 these keep working as before.
+
+### LM settings sent to cabs
+
+A real LM sends its test-mode settings ("GAME PCBs SETTING") to every cab when the cab boots. The
+stand-in sends the values captured from one real LM unless `lmSettings` changes them:
+
+```jsonc
+"lmSettings": {
+  "totalConnectionNum": 16,          // cabs in the store, 1-16
+  "groups": [                        // settingFile[0].group[0..2]; group 0 is the one you normally want
+    { "freePlay": 1,                 // 0 = coins, 1 = free play
+      "battleMode": 0,               // 0 = online (WAN). 1-6 = in-store/LAN variants: keep 0 for online play
+      "cpuMode": 0,                  // 0-1
+      "trainingMode": 0,             // 0-2
+      "connectionNum": 16 }          // cabs in this group, 1-16
+  ]
+}
+```
+
+Leave a key out (or `null`) to keep the captured value; an empty or missing `lmSettings` sends
+exactly the old bytes. Command line (group 0): `--lm-free-play 0|1`, `--lm-battle-mode 0-6`,
+`--lm-cpu-mode 0|1`, `--lm-training-mode 0-2`, `--lm-connection-num N`, `--lm-total-connections N`.
+In the settings menu press **L** on the Basic page; `template` = the captured value.
+
+- **When it applies:** at stand-in start (it is a restart setting; `reload` says so). A cab only
+  reads these at boot, so reboot the cabs (or let them reconnect) afterwards.
+- The effective values are logged at start (`lm setting : group[0] ... freePlay 1 (set)`).
+- **Relay hubs:** each LM in `--lms-file` takes the same `"lmSettings"` object (docs/RELAY.md §10.2).
+  A relay's local fallback reads one from `--lm-settings-file FILE`.
+- Every named field's position was checked against the real LM's own settings file
+  (docs/PROTOCOL.md §5). **Whether the cab acts on each value has not been tested on a real cab
+  yet.** Coin costs (credits per play), time rental, event and LAN battle time limit fields are not
+  named because their positions are not proven; `"raw": [{ "offset": N, "value": V }]` writes any
+  4-byte value inside the settings records (offsets 28-804) for experiments and is logged as
+  UNVERIFIED.
 
 Disk use for logs is capped at about `logMaxSizeMb × logMaxFiles` (200 MB with the defaults).
 Command line only: `--tick-ms`, `--no-respond`, `--session-request-on-hello`, `--periodic-control`.
@@ -344,9 +383,13 @@ a prototype, not yet tested with a real cab. See [docs/RELAY.md](docs/RELAY.md).
 - **Replays are not recorded.** After results the cab asks the LM to take the replay
   (ULG 24/25/26); the stand-in does not answer these yet, so nothing is written to
   `replay_store`. Matches themselves are not affected.
-- **LM settings are not editable yet.** The boot info the cabs get (coin/credit settings,
-  free play, CPU/training mode, group sizes) is replayed from a template taken from one real LM.
-  Editable settings are planned (see PROTOCOL.md §5).
+- **LM settings: only part is editable, and not yet tried on a real cab.** Free play, battle mode,
+  CPU mode, training mode and cab counts can be set with `lmSettings` ([LM settings](#lm-settings-sent-to-cabs)).
+  Their byte positions are checked against a real LM's settings file, but a real-cab test that the
+  game follows them is still to do. Coin costs (credits per play, continue, plus-coin), time rental,
+  the event settings and the LAN battle time limit are not named yet: their positions are inferred,
+  not proven (PROTOCOL.md §5); `lmSettings.raw` can poke them, unverified. "Coins per credit" is not
+  in the LM's boot info at all.
 - **Store name is cab-side.** It never goes through the LM, so it cannot be set here.
 - **16 seats max** per stand-in (cabs only search 16 discovery ports).
 - **Blank LM serial** by default. `lmSerialFile` can supply one; it is never logged.

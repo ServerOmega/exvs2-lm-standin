@@ -16,7 +16,7 @@ public sealed class SettingsMenu(
     Func<SettingDef, StandinConfig, SaveResult> save,
     string? configPath = null)
 {
-    public enum Page { Basic, Advanced, AdapterPick, Edit }
+    public enum Page { Basic, Advanced, AdapterPick, Edit, Lm }
 
     public Page CurrentPage { get; private set; } = Page.Basic;
     public SettingDef? Editing { get; private set; }
@@ -27,8 +27,9 @@ public sealed class SettingsMenu(
 
     public string Hint => CurrentPage switch
     {
-        Page.Basic => "Number = change it   A = advanced   B = back to main screen",
-        Page.Advanced => "Number = change (choices cycle ◄ ►)   B = basic page   0 = main screen",
+        Page.Basic => "Number = change it   A = advanced   L = LM settings   B = back to main screen",
+        Page.Advanced => "Number = change (choices cycle ◄ ►)   L = LM settings   B = basic page   0 = main screen",
+        Page.Lm => "Number = change (choices cycle ◄ ►)   B = basic page   0 = main screen",
         Page.AdapterPick => "Number = pick adapter   A = auto   or type an IP   B = cancel",
         _ => "Type the new value and press Enter   (empty = cancel)",
     };
@@ -44,6 +45,7 @@ public sealed class SettingsMenu(
                 if (t is "" ) return true;
                 if (Is(t, "b", "back", "0", "q", "quit", "exit")) { Done = true; return false; }
                 if (Is(t, "a", "advanced")) { CurrentPage = Page.Advanced; return true; }
+                if (Is(t, "l", "lm")) { CurrentPage = Page.Lm; return true; }
                 if (int.TryParse(t, out var bi) && Pick(SettingPage.Basic, bi) is { } bs)
                 {
                     if (bs.Key == "listen") { CurrentPage = Page.AdapterPick; return true; }
@@ -51,13 +53,16 @@ public sealed class SettingsMenu(
                 }
                 return Bad(t);
             case Page.Advanced:
+            case Page.Lm:
                 if (t is "") return true;
                 if (Is(t, "b", "back", "basic")) { CurrentPage = Page.Basic; return true; }
                 if (Is(t, "0", "q", "quit", "exit")) { Done = true; return false; }
-                if (int.TryParse(t, out var ai) && Pick(SettingPage.Advanced, ai) is { } a)
+                if (CurrentPage == Page.Advanced && Is(t, "l", "lm")) { CurrentPage = Page.Lm; return true; }
+                var sp = CurrentPage == Page.Lm ? SettingPage.Lm : SettingPage.Advanced;
+                if (int.TryParse(t, out var ai) && Pick(sp, ai) is { } a)
                 {
                     if (a.Choices is not null) Apply(a, SettingsCatalog.Cycle(a, a.Get(current())));
-                    else StartEdit(a, Page.Advanced);
+                    else StartEdit(a, CurrentPage);
                     return true;
                 }
                 return Bad(t);
@@ -98,14 +103,15 @@ public sealed class SettingsMenu(
     {
         var cfg = current();
         var l = new List<Line>();
-        var crumb = CurrentPage switch { Page.Advanced => "ADVANCED", Page.AdapterPick => "BASIC ▸ IP ADDRESS", Page.Edit => (_returnTo == Page.Advanced ? "ADVANCED" : "BASIC") + " ▸ " + Editing!.Label.ToUpperInvariant(), _ => "BASIC" };
+        var crumb = CurrentPage switch { Page.Advanced => "ADVANCED", Page.Lm => "LM SETTINGS", Page.AdapterPick => "BASIC ▸ IP ADDRESS", Page.Edit => (_returnTo switch { Page.Advanced => "ADVANCED", Page.Lm => "LM SETTINGS", _ => "BASIC" }) + " ▸ " + Editing!.Label.ToUpperInvariant(), _ => "BASIC" };
         l.Add(new Line().Add(" OPTIONS ", Theme.Title).Add(" ▸ " + crumb, Theme.Accent));
         l.Add(new Line());
         switch (CurrentPage)
         {
             case Page.Basic:
             case Page.Advanced:
-                var page = CurrentPage == Page.Basic ? SettingPage.Basic : SettingPage.Advanced;
+            case Page.Lm:
+                var page = CurrentPage switch { Page.Basic => SettingPage.Basic, Page.Lm => SettingPage.Lm, _ => SettingPage.Advanced };
                 var i = 0;
                 foreach (var s in SettingsCatalog.Page(page))
                 {
@@ -113,11 +119,17 @@ public sealed class SettingsMenu(
                     var v = s.Get(cfg);
                     var shown = s.Choices is not null ? $"◄ {v} ►" : v;
                     l.Add(new Line().Add($"[{i,2}]", Theme.Key).Add($" {s.Label,-20}", Theme.Text).Add($"{Trim(shown, 22),-23}", Theme.Accent)
-                        .Add(page == SettingPage.Advanced ? Trim(s.Help, Math.Max(10, width - 50)) : (s.Live ? "" : "restart to apply"), Theme.Dim));
+                        .Add(page != SettingPage.Basic ? Trim(s.Help, Math.Max(10, width - 50)) : (s.Live ? "" : "restart to apply"), Theme.Dim));
                     if (page == SettingPage.Basic) l.Add(new Line("      " + s.Help, Theme.Dim));
                 }
                 l.Add(new Line());
                 if (page == SettingPage.Basic) l.Add(new Line().Add("[ A]", Theme.Key).Add("  Advanced settings (ports, logging, colours ...)", Theme.Text));
+                if (page == SettingPage.Basic) l.Add(new Line().Add("[ L]", Theme.Key).Add("  LM settings sent to cabs (free play, CPU, training ...)", Theme.Text));
+                if (page == SettingPage.Lm)
+                {
+                    l.Add(new Line("  template = as captured from a real LM. Restart, then reboot the cabs.", Theme.Dim));
+                    l.Add(new Line("  Checked against a real LM's settings; not yet tested on a real cab.", Theme.Dim));
+                }
                 if (configPath is not null) l.Add(new Line("  Saved in " + configPath, Theme.Dim));
                 break;
             case Page.AdapterPick:

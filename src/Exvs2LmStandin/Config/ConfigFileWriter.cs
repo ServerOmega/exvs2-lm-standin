@@ -21,6 +21,7 @@ public static class ConfigFileWriter
         bool b => b ? "true" : "false",
         string s => JsonSerializer.Serialize(s),
         IEnumerable<string> list => "[" + string.Join(", ", list.Select(x => JsonSerializer.Serialize(x))) + "]",
+        Exvs2LmStandin.Lm.LmBootSettings ls => StandinConfig.LmSettingsJson(ls) is { Length: > 0 } j ? j : "null",
         IFormattable f => f.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
         _ => JsonSerializer.Serialize(value),
     };
@@ -31,6 +32,9 @@ public static class ConfigFileWriter
     {
         var lit = Literal(value);
         if (string.IsNullOrWhiteSpace(text)) return "{\n  \"" + key + "\": " + lit + "\n}\n";
+
+        // An object value ("lmSettings": { ... }) is replaced whole.
+        if (FindObjectValue(text, key) is (int start, int end)) return text[..start] + lit + text[end..];
 
         foreach (Match m in ValueAfterKey.Matches(text))
         {
@@ -49,6 +53,29 @@ public static class ConfigFileWriter
         var withComma = needsComma ? head[..(lastCode + 1)] + "," + head[(lastCode + 1)..] : head;
         var endOfContent = withComma.TrimEnd().Length;
         return withComma[..endOfContent] + "\n  \"" + key + "\": " + lit + "\n" + text[close..];
+    }
+
+    private static readonly Regex KeyThenBrace = new("\"(?<key>[A-Za-z0-9_]+)\"\\s*:\\s*\\{", RegexOptions.CultureInvariant);
+
+    /// <summary>[start, end) of <paramref name="key"/>'s value when that value is an object; null otherwise.</summary>
+    private static (int, int)? FindObjectValue(string text, string key)
+    {
+        var masked = MaskComments(text);
+        foreach (Match m in KeyThenBrace.Matches(masked))
+        {
+            if (!string.Equals(m.Groups["key"].Value, key, StringComparison.OrdinalIgnoreCase)) continue;
+            var start = m.Index + m.Length - 1;
+            var depth = 0; var inStr = false;
+            for (var i = start; i < masked.Length; i++)
+            {
+                var c = masked[i];
+                if (inStr) { if (c == '\\') i++; else if (c == '"') inStr = false; continue; }
+                if (c == '"') inStr = true;
+                else if (c == '{') depth++;
+                else if (c == '}' && --depth == 0) return (start, i + 1);
+            }
+        }
+        return null;
     }
 
     private static bool InsideComment(string text, int index) => MaskComments(text[..(index + 1)])[index] == ' ' && text[index] != ' ';

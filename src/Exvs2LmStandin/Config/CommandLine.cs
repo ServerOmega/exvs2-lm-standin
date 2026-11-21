@@ -22,6 +22,7 @@ public static class CommandLine
         ["logDir"] = new[] { "--log-dir", "--log" }, ["logLevel"] = new[] { "--log-level" }, ["rawPackets"] = new[] { "--raw", "--no-raw" },
         ["logMaxSizeMb"] = new[] { "--log-max-mb" }, ["logMaxFiles"] = new[] { "--log-max-files" }, ["headless"] = new[] { "--headless", "--interactive" },
         ["consoleColors"] = new[] { "--no-color", "--no-colors" }, ["verbose"] = new[] { "--verbose", "--details" },
+        ["lmSettings"] = new[] { "--lm-total-connections", "--lm-connection-num", "--lm-battle-mode", "--lm-cpu-mode", "--lm-training-mode", "--lm-free-play" },
     };
 
     /// <summary>True when <paramref name="args"/> sets <paramref name="key"/>.</summary>
@@ -76,6 +77,12 @@ public static class CommandLine
                 case "--tick-ms":
                     if (Next() is { } t) { if (double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out var tv)) c.TickMs = tv; else errors.Add($"--tick-ms: '{t}' is not a number"); }
                     break;
+                case "--lm-total-connections": if (Int() is { } tc) (c.LmSettings ??= new()).TotalConnectionNum = tc; break;
+                case "--lm-connection-num": if (Int() is { } cn) (c.LmSettings ??= new()).Group(0).ConnectionNum = cn; break;
+                case "--lm-battle-mode": if (Int() is { } bm) (c.LmSettings ??= new()).Group(0).BattleMode = bm; break;
+                case "--lm-cpu-mode": if (Int() is { } cm) (c.LmSettings ??= new()).Group(0).CpuMode = cm; break;
+                case "--lm-training-mode": if (Int() is { } tm) (c.LmSettings ??= new()).Group(0).TrainingMode = tm; break;
+                case "--lm-free-play": if (Int() is { } fp) (c.LmSettings ??= new()).Group(0).FreePlay = fp; break;
                 case "--no-respond": c.Respond = false; break;
                 case "--no-session-request": c.SessionRequestOnHello = false; break;
                 case "--session-request-on-hello": c.SessionRequestOnHello = true; break;
@@ -111,6 +118,13 @@ public static class CommandLine
           --headless               no command prompt (hidden/background runs)
           --interactive            force the command prompt even if the file says headless
           --no-color               plain text screen (no colours, no full-screen menu)
+        LM settings sent to cabs at boot (override "lmSettings"; restart + cab reboot; docs/PROTOCOL.md §5):
+          --lm-free-play 0|1       group 0 free play
+          --lm-battle-mode 0-6     group 0 battle mode (0 = online; keep 0 for online play)
+          --lm-cpu-mode 0|1        group 0 CPU mode
+          --lm-training-mode 0-2   group 0 training mode
+          --lm-connection-num N    group 0 cab count, 1-16
+          --lm-total-connections N totalConnectionNum, 1-16
         Advanced: --tick-ms N, --no-respond, --session-request-on-hello, --periodic-control
         Command-line options override standin.json.
         """;

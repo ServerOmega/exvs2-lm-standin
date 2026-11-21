@@ -3,7 +3,7 @@ using Exvs2LmStandin.Logging;
 
 namespace Exvs2LmStandin.Config;
 
-public enum SettingPage { Basic, Advanced }
+public enum SettingPage { Basic, Advanced, Lm }
 
 /// <summary>One editable setting: its JSON key, page, description, and how to read/write it.</summary>
 public sealed class SettingDef
@@ -104,7 +104,56 @@ public static class SettingsCatalog
 
     static string? Do(Action a) { a(); return null; }
 
-    public static IReadOnlyList<SettingDef> Page(SettingPage p) => All.Where(s => s.Page == p).ToList();
+    // ---- LM settings (lmSettings in standin.json): "template" = keep the captured real-LM byte ----
+    public const string Template = "template";
+    static int TemplateValue(int off) => System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(Convert.FromHexString(Exvs2LmStandin.Lm.LmTemplates.BootInfoReply10).AsSpan(off, 4));
+    static string? LmInt(string v, Action<int?> set)
+    {
+        var t = v.Trim().ToLowerInvariant();
+        if (t is "" or "-" or "none" or Template) { set(null); return null; }
+        return Int(t, n => set(n));
+    }
+    static void TidyLm(StandinConfig c) { if (c.LmSettings is { IsEmpty: true }) c.LmSettings = null; }
+    static string LmShow(int? v, int off) => v is int n ? n.ToString(CultureInfo.InvariantCulture) : $"{Template} ({TemplateValue(off).ToString(CultureInfo.InvariantCulture)})";
+
+    static SettingDef LmGroup0(string key, string label, string help, string[]? choices)
+    {
+        var rel = key switch { "connectionNum" => 0, "battleMode" => 4, "cpuMode" => 8, "trainingMode" => 12, _ => 36 };
+        var off = Exvs2LmStandin.Lm.LmBootSettings.Record0In10 + Exvs2LmStandin.Lm.LmBootSettings.OffGroups + rel;
+        return new SettingDef
+        {
+            Key = "lmSettings", Label = label, Page = SettingPage.Lm, Live = false, Choices = choices, Help = help,
+            Get = c => LmShow(c.LmSettings?.Groups is { Count: > 0 } g ? g[0]?.Get(key) : null, off),
+            Set = (c, v) => LmInt(v, n =>
+            {
+                if (n is null && c.LmSettings?.Groups is not { Count: > 0 }) return;
+                c.LmSettings ??= new();
+                c.LmSettings.Group(0).Set(key, n);
+                TidyLm(c);
+            }),
+            FileValue = c => c.LmSettings,
+        };
+    }
+
+    /// <summary>LM settings the cabs get at boot. Apply at restart; cabs must reboot or reconnect.</summary>
+    public static readonly IReadOnlyList<SettingDef> LmSettings = new List<SettingDef>
+    {
+        new() { Key = "lmSettings", Label = "LM: cabs in store", Page = SettingPage.Lm, Live = false,
+            Help = "totalConnectionNum sent to cabs (1-16). template = as captured (16). Restart + cab reboot.",
+            Get = c => LmShow(c.LmSettings?.TotalConnectionNum, Exvs2LmStandin.Lm.LmBootSettings.Record0In10),
+            Set = (c, v) => LmInt(v, n => { if (n is null && c.LmSettings is null) return; c.LmSettings ??= new(); c.LmSettings.TotalConnectionNum = n; TidyLm(c); }),
+            FileValue = c => c.LmSettings },
+        LmGroup0("freePlay", "LM: free play", "1 = free play, 0 = coins (group 0). Not yet tested on a real cab.", new[] { Template, "0", "1" }),
+        LmGroup0("battleMode", "LM: battle mode", "0 = online (WAN); 1-6 = in-store/LAN. Keep 0 for online play.", new[] { Template, "0", "1", "2", "3", "4", "5", "6" }),
+        LmGroup0("cpuMode", "LM: CPU mode", "CPU battles setting, 0-1 (group 0). Not yet tested on a real cab.", new[] { Template, "0", "1" }),
+        LmGroup0("trainingMode", "LM: training mode", "Training mode setting, 0-2 (group 0). Not yet tested on a real cab.", new[] { Template, "0", "1", "2" }),
+        LmGroup0("connectionNum", "LM: group 0 cabs", "group[0].connectionNum (1-16). template = as captured (16).", null),
+    };
+
+    public static IReadOnlyList<SettingDef> Page(SettingPage p) => Everything.Where(s => s.Page == p).ToList();
+
+    /// <summary><see cref="All"/> plus the LM settings page (several rows share the "lmSettings" key).</summary>
+    public static IReadOnlyList<SettingDef> Everything => All.Concat(LmSettings).ToList();
 
     /// <summary>Next value for a choice setting (wraps around).</summary>
     public static string Cycle(SettingDef s, string current, int step = 1)

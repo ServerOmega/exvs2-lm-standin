@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **LM settings sent to cabs are editable (`lmSettings`).** Free play, battle mode, CPU mode,
+  training mode and cab counts of the active "GAME PCBs SETTING" can be set in `standin.json`
+  (`"lmSettings"`), with `--lm-free-play` / `--lm-battle-mode` / `--lm-cpu-mode` /
+  `--lm-training-mode` / `--lm-connection-num` / `--lm-total-connections`, on the settings menu's new
+  **L** page, per LM in the hub's `--lms-file`, and for a relay's local fallback with
+  `--lm-settings-file`. They patch the boot info (ULG 10r) and its copy in the terminal table (9r).
+  Unset = the captured bytes, unchanged. Offsets were checked against the real LM's own settings
+  file (PROTOCOL.md §5, which also corrects the record start); the cab's reaction is not yet tested
+  on a real cab. Restart the stand-in and reboot the cabs to apply. Coin costs and the other
+  unproven fields are only reachable through `lmSettings.raw` (logged as unverified).
+
 - **Relay: a quiet cab is dropped after 15 s, and keeps its seat for 60 s.** The relay used to wait
   120 s with no packets before freeing a cab. It now defaults to 15 s (`--idle-s N`). When the cab
   is dropped, the relay parks the seat locally and delays telling the hub for 60 s (the same window
