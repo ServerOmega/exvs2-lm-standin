@@ -219,7 +219,11 @@ var ignoredLogged = new ConcurrentDictionary<string, int>();
 var handler = new MinimalUlgHandler();
 string? lmSerial = null;
 if (serialFile is not null && File.Exists(serialFile)) lmSerial = File.ReadAllText(serialFile).Trim();
-var responder = new LmBootResponder(listen, sessionPort, lmSerial);
+var responder = new LmBootResponder(listen, sessionPort, lmSerial) { BootSettings = cfg.LmSettings is { IsEmpty: false } bs ? bs : null };
+foreach (var l in (cfg.LmSettings ?? new LmBootSettings()).Describe()) log.Always("  lm setting  : " + l);
+if (cfg.LmSettings?.Raw is { Count: > 0 }) log.Warn("lmSettings.raw writes UNVERIFIED bytes into the boot info; cabs may misbehave");
+if (cfg.LmSettings?.Groups is { } lg && lg.Any(g => g?.BattleMode is int m && m != 0))
+    log.Warn("lmSettings: battleMode other than 0 selects in-store (LAN) play on the real game; online matching may not start");
 log.Always($"lm id=0x{responder.LmId:X8} serial={(lmSerial is null ? "placeholder" : "from file (not logged)")}");
 {
     var o = listen.GetAddressBytes();
@@ -715,7 +719,7 @@ SaveResult SaveSetting(SettingDef def, StandinConfig next)
     log.Always($"settings menu: {def.Key} saved");
     var msg = Reload();
     var overridden = CommandLine.Overrides(args, def.Key);
-    return new SaveResult(true, (def.Live ? "Applied now." : "Restart the stand-in to use it.")
+    return new SaveResult(true, (def.Live ? "Applied now." : def.Key == "lmSettings" ? "Restart the stand-in, then reboot the cabs, to use it." : "Restart the stand-in to use it.")
         + (overridden ? " (The command line overrides this while it's running.)" : "")
         + (msg.StartsWith("Reload failed", StringComparison.Ordinal) ? " " + msg : ""));
 }

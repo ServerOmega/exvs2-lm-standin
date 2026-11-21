@@ -16,5 +16,12 @@
   "logMaxFiles": 10,
   "headless": false,
   "consoleColors": true,
-  "verbose": false
+  "verbose": false,
+  "lmSettings": {
+    "totalConnectionNum": null,
+    "groups": [
+      { "connectionNum": null, "battleMode": null, "cpuMode": null, "trainingMode": null, "freePlay": null }
+    ],
+    "raw": []
+  }
 }

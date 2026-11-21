@@ -19,8 +19,9 @@ public sealed class LmApplication
     private readonly MinimalUlgHandler _handler = new();
 
     /// <param name="lmAddress">The LM address the cab sees: the relay's LAN IP, never the hub's.</param>
-    public LmApplication(IPAddress lmAddress, ushort lmSessionPort = 48000, string? serial = null, Func<DateTimeOffset>? now = null)
-        => _responder = new LmBootResponder(lmAddress, lmSessionPort, serial, now);
+    /// <param name="bootSettings">Operator settings sent in the boot info (null = the captured template).</param>
+    public LmApplication(IPAddress lmAddress, ushort lmSessionPort = 48000, string? serial = null, Func<DateTimeOffset>? now = null, LmBootSettings? bootSettings = null)
+        => _responder = new LmBootResponder(lmAddress, lmSessionPort, serial, now) { BootSettings = bootSettings };
 
     public uint LmId => _responder.LmId;
     public byte? LastState { get; private set; }

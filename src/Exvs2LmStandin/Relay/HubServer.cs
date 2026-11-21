@@ -671,7 +671,7 @@ public sealed class HubServer : IAsyncDisposable
             var mine = lm.Held.FirstOrDefault(h => SameRelay(h, s) && h.Matches(addr, m.Port));
             var prev = replaced.FirstOrDefault(c => c.Ip.Equals(addr) && c.Port == m.Port);
             var since = mine?.SinceUtc ?? prev?.SinceUtc;
-            cab = new HubCab(m.Key, addr, m.Port, new LmApplication(s.LanIp, 48000, lm.Def.Serial ?? _o.Serial, _o.Now), s, since);
+            cab = new HubCab(m.Key, addr, m.Port, new LmApplication(s.LanIp, 48000, lm.Def.Serial ?? _o.Serial, _o.Now, lm.Def.LmSettings), s, since);
             if (prev is not null) cab.Seat = prev.Seat; // keeps the seat it said, until it says another
             sameAs = prev?.Key;
 

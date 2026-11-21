@@ -32,6 +32,8 @@ public sealed class LmBootResponder
     public uint LmId { get; }
     public uint CabId { get; private set; }
     public ulong Notice15DelayMs { get; set; } = 4500;
+    /// <summary>Operator settings patched into 10r and 9r (docs/PROTOCOL.md §5). Null/empty = the captured bytes.</summary>
+    public LmBootSettings? BootSettings { get; set; }
 
     public LmBootResponder(IPAddress lmAddress, ushort lmSessionPort = 48000, string? serial = null, Func<DateTimeOffset>? now = null)
     {
@@ -139,6 +141,7 @@ public sealed class LmBootResponder
             case 10:
             {
                 var r = Hex(LmTemplates.BootInfoReply10);
+                BootSettings?.ApplyTo10(r);
                 U32(r, 16, UnixNow);
                 EchoTail(r, p);
                 return new[] { new LmOutbound(2, r, "ulg-reply id=10 flag=1 (boot info)") };
@@ -257,6 +260,7 @@ public sealed class LmBootResponder
     public byte[] TerminalTable9(byte[] request, uint cabId, uint index, uint ip, uint port)
     {
         var r = Hex(LmTemplates.TerminalTableReply9);
+        BootSettings?.ApplyTo9(r);
         U32(r, 16, cabId); U32(r, 20, index); U32(r, 28, ip); U32(r, 44, port);
         U32(r, 220, UnixNow);
         foreach (var off in new[] { 780, 924, 1704, 2336 }) Serial.CopyTo(r, off);

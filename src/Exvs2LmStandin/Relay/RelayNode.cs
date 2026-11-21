@@ -26,6 +26,9 @@ public sealed class RelayOptions
     public bool Discovery { get; init; } = true;
     public int AnnounceIntervalMs { get; init; } = 5000;
     public uint Group { get; init; } = 3;
+    /// <summary>Operator settings the built-in (local/fallback) LM sends at cab boot. Null = captured template.
+    /// While the hub is up, the hub's LM answers boot info with its own settings.</summary>
+    public Exvs2LmStandin.Lm.LmBootSettings? LmSettings { get; init; }
     /// <summary>Answer from the built-in LM while the hub is unreachable, so cabs still boot.</summary>
     public bool LocalFallback { get; init; } = true;
     /// <summary>Answer clock-sync (kind 4) here: it carries timestamps, so it must not wait for the internet.</summary>
@@ -512,7 +515,7 @@ public sealed class RelayNode : IAsyncDisposable
         toHub.RemoveAll(t => t.Type == TunnelType.App && t.Key == cab.Key);
     }
 
-    private LmApplication NewLocalApp() => new(_o.LanIp, 48000);
+    private LmApplication NewLocalApp() => new(_o.LanIp, 48000, bootSettings: _o.LmSettings);
 
     /// <summary>Built-in LM answer for one message (call under _lock). Delayed replies are sent later.</summary>
     private List<byte[]> AnswerLocally(RelayCab cab, byte kind, byte[] payload)

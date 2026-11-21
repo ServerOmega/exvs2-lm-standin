@@ -355,6 +355,7 @@ flowchart LR
 | `serialFile` | LM serial sent to this LM's cabs (never logged) |
 | `sharing` | `isolated` (default) or `shared-experimental` (§10.3) |
 | `seatConflict` | shared LMs: `keep` (default) or `replace` (§10.4) |
+| `lmSettings` | LM settings this LM sends to its cabs at boot (free play, battle mode, CPU/training mode, cab counts); same object as `standin.json`'s `lmSettings` (README, PROTOCOL.md §5). Missing = the captured real-LM bytes. Checked at hub start; logged per LM |
 
 `--relays-file` lines are `relayId token [lm1,lm2]`. The optional list (or `*` = any) limits
 which LMs that token may see in the list and join; a relay limited to `casual` that asks for the

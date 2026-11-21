@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Exvs2LmStandin.Discovery;
+using Exvs2LmStandin.Lm;
 using Exvs2LmStandin.Logging;
 
 namespace Exvs2LmStandin.Config;
@@ -53,6 +54,10 @@ public sealed class StandinConfig
     public bool ConsoleColors { get; set; } = true;
     /// <summary>Show the technical event lines (ports, message ids, seats) on the console too.</summary>
     public bool Verbose { get; set; }
+    /// <summary>LM operator settings sent to cabs in the boot info (free play, CPU/training mode, battle mode,
+    /// connection counts). Null or empty = the bytes captured from a real LM. Applied at start; cabs pick them
+    /// up when they boot (or reconnect). docs/PROTOCOL.md §5.</summary>
+    public LmBootSettings? LmSettings { get; set; }
 
     // ---- command-line only (advanced / experiments); never read from the file ----
     [JsonIgnore] public string? LogFile { get; set; }
@@ -75,6 +80,7 @@ public sealed class StandinConfig
     {
         var c = (StandinConfig)MemberwiseClone();
         c.AllowCabs = new List<string>(AllowCabs);
+        c.LmSettings = LmSettings?.Clone();
         return c;
     }
 
@@ -138,6 +144,7 @@ public sealed class StandinConfig
         if (LogMaxSizeMb < 1 || LogMaxSizeMb > 2048) e.Add($"logMaxSizeMb: {LogMaxSizeMb} must be 1-2048");
         if (LogMaxFiles < 1 || LogMaxFiles > 1000) e.Add($"logMaxFiles: {LogMaxFiles} must be 1-1000");
         if (TickMs < 1 || TickMs > 1000) e.Add($"--tick-ms: {TickMs} must be 1-1000");
+        if (LmSettings is not null) e.AddRange(LmSettings.Validate());
         return e;
     }
 
@@ -166,6 +173,7 @@ public sealed class StandinConfig
         yield return $"seatConflict  : {SeatConflict} ({(SeatConflict == "replace" ? "a second cab on a taken seat takes it over" : "a second cab on a taken seat is ignored")})";
         yield return $"log           : {logPath}";
         yield return $"logLevel      : {LogLevel}, rawPackets {(RawPackets ? "on" : "off")}, rotate at {LogMaxSizeMb} MB, keep {LogMaxFiles} files";
+        yield return $"lmSettings    : {(LmSettings ?? new LmBootSettings()).Summary()}";
         yield return $"mode          : {(Headless ? "headless (no command prompt)" : "interactive")}, colours {(ConsoleColors ? "on" : "off")}, details {(Verbose ? "on" : "off")}";
     }
 
@@ -182,6 +190,7 @@ public sealed class StandinConfig
         if (now.LmSerialFile != next.LmSerialFile) r.Add("lmSerialFile");
         if (now.LogDir != next.LogDir) r.Add("logDir");
         if (now.Headless != next.Headless) r.Add("headless");
+        if (LmSettingsJson(now.LmSettings) != LmSettingsJson(next.LmSettings)) r.Add("lmSettings");
         return r;
     }
 
@@ -200,6 +209,15 @@ public sealed class StandinConfig
         if (now.Verbose != next.Verbose) r.Add($"verbose={(next.Verbose ? "on" : "off")}");
         return r;
     }
+
+    private static readonly JsonSerializerOptions CompactOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    /// <summary>Compact JSON of <paramref name="s"/> (nulls left out); "" when null or empty.</summary>
+    public static string LmSettingsJson(LmBootSettings? s) => s is null || s.IsEmpty ? "" : JsonSerializer.Serialize(s, CompactOptions);
 }
 
 public sealed class ConfigException(string message) : Exception(message);
