@@ -14,7 +14,10 @@ public sealed class RelayOptions
     public int HubPort { get; init; } = RelayDefaults.HubPort;
     public required string RelayId { get; init; }
     /// <summary>Shared secret for this relay. Never logged.</summary>
-    public required byte[] Token { get; init; }
+    public byte[] Token { get; init; } = Array.Empty<byte>();
+    /// <summary>[2026-11-20] Card sign-in instead of <see cref="Token"/>: called before every connection to the hub
+    /// (so each reconnect gets a fresh pass). Null = token sign-in.</summary>
+    public Func<CancellationToken, Task<CardCredential>>? CardAuth { get; init; }
     public ushort DiscoveryPort { get; init; } = 49000;
     public int Seats { get; init; } = 16;
     /// <summary>0 = any free port (tests only; real cabs need 48000).</summary>
@@ -647,7 +650,10 @@ public sealed class RelayNode : IAsyncDisposable
                 {
                     c.CancelAfter(10_000);
                     await tcp.ConnectAsync(_o.HubHost, _o.HubPort, c.Token);
-                    conn = await TunnelConnection.ConnectAsClientAsync(tcp.GetStream(), _o.RelayId, _o.Token, c.Token);
+                    conn = _o.CardAuth is { } cardAuth
+                        ? await TunnelConnection.ConnectWithCardAsync(tcp.GetStream(), _o.RelayId, await cardAuth(c.Token), c.Token)
+                        : await TunnelConnection.ConnectAsClientAsync(tcp.GetStream(), _o.RelayId, _o.Token, c.Token);
+                    HubRelayName = conn.RelayId;
                     var joined = await JoinAsync(conn, _o.Lm, _o.LmCode, c.Token);
                     if (!joined.Ok) throw new LmJoinException(TunnelConnection.Safe(joined.Error ?? "refused", 240));
                     JoinedLm = joined.Lm;
@@ -899,6 +905,30 @@ public sealed class RelayNode : IAsyncDisposable
             var m = await conn.ReceiveAsync(ct) ?? throw new TunnelAuthException("hub closed the connection");
             if (m.Type != TunnelType.JoinResult) continue;
             return LmJson.Decode<JoinResult>(m.Payload) ?? new JoinResult(false, null, null, "unreadable answer from the hub", null, false);
+        }
+    }
+
+    /// <summary>[2026-11-20] This relay's name on the hub: <see cref="RelayOptions.RelayId"/>, or with card sign-in the
+    /// name the hub gave it (relay id + "#" + 6 chars of the card's pass id). Null before the first connection.</summary>
+    public string? HubRelayName { get; private set; }
+
+    /// <summary>[2026-11-20] The LM browser with card sign-in.</summary>
+    public static async Task<List<LmListing>> ListLmsAsync(string host, int port, string relayId, CardCredential card, CancellationToken ct, JoinRequest? only = null)
+    {
+        using var tcp = new TcpClient { NoDelay = true };
+        await tcp.ConnectAsync(host, port, ct);
+        await using var conn = await TunnelConnection.ConnectWithCardAsync(tcp.GetStream(), relayId, card, ct);
+        return await ListOn(conn, only, ct);
+    }
+
+    private static async Task<List<LmListing>> ListOn(TunnelConnection conn, JoinRequest? only, CancellationToken ct)
+    {
+        await conn.SendAsync(TunnelMessage.Data(TunnelType.List, only is null ? Array.Empty<byte>() : LmJson.Encode(only)), ct);
+        while (true)
+        {
+            var m = await conn.ReceiveAsync(ct) ?? throw new TunnelAuthException("hub closed the connection");
+            if (m.Type != TunnelType.ListReply) continue;
+            return LmJson.Decode<List<LmListing>>(m.Payload) ?? new();
         }
     }
 

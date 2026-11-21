@@ -8,3 +8,6 @@ TestResults/
 artifacts/
 captures/
 __pycache__/
+# [2026-11-20 card sign-in] hub identity key (never commit)
+hub-identity.key
+*.token
