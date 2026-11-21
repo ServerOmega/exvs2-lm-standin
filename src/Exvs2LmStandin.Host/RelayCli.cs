@@ -30,6 +30,11 @@ static class RelayCli
               --control-token-file FILE  turns on web seat changes: the card server connects with this token
                                      (make it with relay-token; it must differ from the relay token)
               --seat-hold-s N        after a web seat change, keep that seat for the relay N s (default 120)
+              --card-signin FILE     players may join with their card instead of the token (JSON, docs/CARD-SIGNIN.md):
+                                     {"issuers":[{"iss":"la","publicKey":"..."},{"url":"http://127.0.0.1:28080/hub/pass-key"}],
+                                      "maxCabsPerCard":2,"maxCardsPerIp":4,"maxCardRelays":32,"bannedCards":[]}
+              --hub-key-file FILE    the hub's identity key for card sign-in (made on first start, owner-only;
+                                     default hub-identity.key next to the --card-signin file)
 
           Exvs2LmStandin.Host relay --hub HOST[:PORT] --token-file FILE [options]
               --listen IP|auto       LAN IP the cabs use as the LM (default auto)
@@ -271,8 +276,11 @@ static class RelayCli
         var serialFile = Opt(a, "--lm-serial-file");
         var serial = serialFile is not null && File.Exists(serialFile) ? File.ReadAllText(serialFile).Trim() : null;
         var (log, info, warn, debug) = Logging(a, "hub-");
+        using var cardStop = new CancellationTokenSource();
+        var card = CardSigninCli.FromArgs(Opt(a, "--card-signin"), Opt(a, "--hub-key-file"), info, warn, cardStop.Token);
         await using var hub = new HubServer(new HubOptions
         {
+            Card = card,
             Listen = listen,
             TokenFor = tokens,
             AllowedLmsFor = allowedLms,
@@ -291,6 +299,7 @@ static class RelayCli
         info($"EXVS2 LM relay hub (EXPERIMENTAL) listening on TCP {listen.Address}:{hub.Port}. Stop with Ctrl+C.");
         foreach (var d in catalog.Lms)
             info($"  LM '{d.Id}' ({d.Name}): {(d.Public ? "public" : "private, join code")}, up to {d.MaxCabs} cabs{(d.Sharing == LmSharing.SharedExperimental ? ", SHARED (experimental)" : "")}{(d.Id == catalog.DefaultId ? ", default" : "")}");
+        if (card is null) info("  card sign-in: off (no --card-signin)");
         info(controlToken is null ? "  web seat changes: off (no --control-token-file)" : $"  web seat changes: on (seat held {IntOpt(a, "--seat-hold-s", 120, 0, 3600)} s after a change)");
         if (a.Contains("--inject-rtt-ms")) warn($"TEST: adding {IntOpt(a, "--inject-rtt-ms", 0, 0, 5000)} ms round trip");
         await WaitForStop();

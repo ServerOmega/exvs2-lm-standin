@@ -40,6 +40,8 @@ public sealed class HubOptions
     /// <summary>How long the hub waits for the relay to answer a seat command.</summary>
     public int SeatCommandTimeoutMs { get; init; } = 8000;
     public Func<DateTimeOffset>? Now { get; init; }
+    /// <summary>[2026-11-20] Card sign-in (players join with their card instead of the relay token). Null = off.</summary>
+    public CardSigninOptions? Card { get; init; }
     public Action<string> Info { get; init; } = _ => { };
     public Action<string> Debug { get; init; } = _ => { };
 }
@@ -77,12 +79,71 @@ public sealed class HubServer : IAsyncDisposable
     private readonly Dictionary<string, LmRuntime> _lms;
     private int _nextId;
     private Task? _accept;
+    private readonly KeyedRateLimiter? _cardShakes;
 
     public HubServer(HubOptions options)
     {
         _o = options;
         _listener = new TcpListener(options.Listen);
         _lms = options.Catalog.Lms.ToDictionary(l => l.Id, l => new LmRuntime(l));
+        if (options.Card is { } card) _cardShakes = new KeyedRateLimiter(Math.Max(1, card.HandshakesPerIpPerMinute), Math.Max(1, card.HandshakesPerIpPerMinute / 2));
+    }
+
+    /// <summary>[2026-11-20] Card sessions on the hub now (test aid).</summary>
+    public int CardRelayCount => _relays.Values.Count(r => r.CardPassId is not null && !r.Closed);
+
+    private CardServerSide? CardSide(IPAddress? ip)
+    {
+        if (_o.Card is not { } card) return null;
+        var ipKey = ip?.ToString() ?? "?";
+        return new CardServerSide
+        {
+            HubKey = card.HubKey,
+            IssuerKey = card.IssuerKey,
+            Now = _o.Now ?? (() => DateTimeOffset.UtcNow),
+            PreCheck = () =>
+            {
+                if (!_cardShakes!.Take(ipKey)) return "too many card sign-ins from your address; wait a minute";
+                return null;
+            },
+            Admit = (passId, name) =>
+            {
+                if (card.BannedCards.Contains(passId)) return "this card may not use this hub";
+                // Limits count different cards (the same card listing LMs while its relay runs is one card).
+                var live = _relays.Values.Where(r => r.CardPassId is not null && r.CardPassId != passId && !r.Closed).ToList();
+                if (live.Select(r => r.CardPassId).Distinct().Count() >= card.MaxCardRelays) return "this hub has no room for more card sign-ins right now";
+                if (live.Where(r => Equals(r.RemoteIp, ip)).Select(r => r.CardPassId).Distinct().Count() >= card.MaxCardsPerIp)
+                    return $"at most {card.MaxCardsPerIp} cards can sign in from one address";
+                return null;
+            },
+        };
+    }
+
+    /// <summary>[2026-11-20] One relay per card: when a card's connection joins an LM, an older connection of the same
+    /// card that had joined one is closed (a PC that changed network gets back in at once). A connection that only lists
+    /// LMs never replaces the running relay.</summary>
+    private void ReplaceOlderCard(RelaySession s)
+    {
+        if (s.CardPassId is not { } passId) return;
+        foreach (var (oldId, old) in _relays.Where(x => !ReferenceEquals(x.Value, s) && x.Value.CardPassId == passId && x.Value.Lm is not null).ToList())
+        {
+            var same = Equals(old.RemoteIp, s.RemoteIp);
+            _o.Info($"relay '{old.Name}': same card joined again from {(same ? "the same address" : "another address")}; closing the older connection");
+            old.Closed = true;
+            _relays.TryRemove(oldId, out _);
+            Leave(old, holdSeats: same);
+            try { old.Tcp?.Dispose(); } catch { }
+        }
+    }
+
+    /// <summary>[2026-11-20] Seats a card holds: live cabs on any of its connections plus seats held for it.</summary>
+    private int CardSeats(string passId, RelaySession except)
+    {
+        var tag = "#" + passId[..6];
+        var live = _relays.Values.Where(r => r.CardPassId == passId && !ReferenceEquals(r, except)).Sum(r => r.Cabs.Count);
+        var held = 0;
+        foreach (var lm in _lms.Values) lock (lm.Gate) { Prune(lm); held += lm.Held.Count(h => h.Relay.EndsWith(tag, StringComparison.Ordinal) && h.Relay != except.Name); }
+        return live + held;
     }
 
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
@@ -198,7 +259,8 @@ public sealed class HubServer : IAsyncDisposable
         using (var auth = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token))
         {
             auth.CancelAfter(_o.AuthTimeoutMs);
-            try { conn = await TunnelConnection.AcceptAsServerAsync(tcp.GetStream(), id => id == ControlId ? _o.ControlToken : _o.TokenFor(id), auth.Token); }
+            var ip0 = (tcp.Client.RemoteEndPoint as IPEndPoint)?.Address is { } a0 ? (a0.IsIPv4MappedToIPv6 ? a0.MapToIPv4() : a0) : null;
+            try { conn = await TunnelConnection.AcceptAsServerAsync(tcp.GetStream(), id => id == ControlId ? _o.ControlToken : _o.TokenFor(id), auth.Token, CardSide(ip0)); }
             catch (Exception ex)
             {
                 _o.Info($"relay from {remote} not accepted: {(ex is OperationCanceledException ? "handshake timed out" : ex.Message)}");
@@ -211,7 +273,7 @@ public sealed class HubServer : IAsyncDisposable
         var name = TunnelConnection.Safe(conn.RelayId);
         await using var outLine = new DelayLine(_o.InjectRttMs / 2, _o.InjectJitterMs / 2);
         await using var inLine = new DelayLine(_o.InjectRttMs - _o.InjectRttMs / 2, _o.InjectJitterMs - _o.InjectJitterMs / 2);
-        var session = new RelaySession(name, conn, outLine, conn.RelayId == ControlId ? null : _o.AllowedLmsFor(conn.RelayId), _cts.Token) { IsControl = conn.RelayId == ControlId };
+        var session = new RelaySession(name, conn, outLine, conn.RelayId == ControlId ? null : _o.AllowedLmsFor(conn.RelayId), _cts.Token) { IsControl = conn.CardPassId is null && conn.RelayId == ControlId, CardPassId = conn.CardPassId, Tcp = tcp };
         _relays[id] = session;
         session.Remote = remote;
         session.RemoteIp = (tcp.Client.RemoteEndPoint as IPEndPoint)?.Address is { } rip ? (rip.IsIPv4MappedToIPv6 ? rip.MapToIPv4() : rip) : null;
@@ -301,6 +363,9 @@ public sealed class HubServer : IAsyncDisposable
         public bool Listed { get; set; }
         /// <summary>The card server's seat-control client: may only list and send seat control.</summary>
         public bool IsControl { get; init; }
+        /// <summary>[2026-11-20] Signed in with a card (pass id), not a relay token.</summary>
+        public string? CardPassId { get; init; }
+        public TcpClient? Tcp { get; init; }
         /// <summary>Joined with caps "seat1": answers seat commands.</summary>
         public bool SeatCapable { get; set; }
         public ConcurrentDictionary<ushort, HubCab> Cabs { get; } = new();
@@ -448,7 +513,8 @@ public sealed class HubServer : IAsyncDisposable
         // live relays from different places may not share one. The same relay reconnecting from the same
         // address replaces its stale connection as before.
         else if (_relays.Values.FirstOrDefault(o => !ReferenceEquals(o, s) && !o.Closed && o.Lm is not null
-                     && string.Equals(o.Name, s.Name, StringComparison.OrdinalIgnoreCase) && !SameRelay(o, s)) is not null)
+                     && string.Equals(o.Name, s.Name, StringComparison.OrdinalIgnoreCase) && !SameRelay(o, s)
+                     && !(s.CardPassId is not null && o.CardPassId == s.CardPassId)) is not null)   // same card: replaced below
             error = $"another relay called '{s.Name}' is already connected from somewhere else; give this relay its own name (--relay-id)";
         else
         {
@@ -468,6 +534,7 @@ public sealed class HubServer : IAsyncDisposable
             return;
         }
 
+        ReplaceOlderCard(s);
         if (!ReferenceEquals(s.Lm, lm)) Leave(s);
         lock (lm!.Gate) lm.Relays.Add(s);
         s.Lm = lm;
@@ -584,6 +651,9 @@ public sealed class HubServer : IAsyncDisposable
         HubCab? evicted = null;
         HubCab cab;
         ushort? sameAs = null;
+        // [2026-11-20] Card sign-in: seats this card has elsewhere (its other connections, seats held for it). Counted
+        // before taking lm.Gate, so no two LM locks are ever held at once.
+        var cardOthers = s.CardPassId is { } cardId ? CardSeats(cardId, s) : 0;
         // One decision under one lock: whether this cab may have the seat, and taking it. (Two separate
         // locks let another relay's cab slip into the seat between "take back my held seat" and "check
         // the seat", and the held seat was then lost.)
@@ -596,6 +666,8 @@ public sealed class HubServer : IAsyncDisposable
             // retired here (its CabDown comes after), never counted twice. A restart on a new port: the relay sends CabDown.
             var replaced = s.Cabs.Values.Where(c => c.Key == m.Key || (c.Ip.Equals(addr) && c.Port == m.Port)).ToList();
             if (s.Cabs.Count - replaced.Count >= _o.MaxCabsPerRelay) { Refuse("too many cabs on this relay"); return; }
+            if (s.CardPassId is { } pid && _o.Card is { } cardOpts && s.Cabs.Count - replaced.Count + cardOthers >= cardOpts.MaxCabsPerCard)
+            { Refuse($"this card already has {cardOpts.MaxCabsPerCard} seat(s) on this hub (card sign-in limit)"); return; }
             var mine = lm.Held.FirstOrDefault(h => SameRelay(h, s) && h.Matches(addr, m.Port));
             var prev = replaced.FirstOrDefault(c => c.Ip.Equals(addr) && c.Port == m.Port);
             var since = mine?.SinceUtc ?? prev?.SinceUtc;
