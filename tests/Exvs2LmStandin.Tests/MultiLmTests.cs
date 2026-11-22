@@ -346,6 +346,8 @@ public partial class MultiLmEndToEndTests
                 SessionPort = 0, Discovery = false, Lm = lm, LmCode = code, JoinRetryMs = retryMs, SeatConflict = seat,
                 IdleSeconds = idleSeconds ?? RelayDefaults.IdleSeconds, DeadAfterMs = deadAfterMs ?? RelayDefaults.DeadAfterMs,
                 IdleHoldMs = idleHoldMs ?? RelayDefaults.SeatHoldMs,
+                // Tests expect a fast reconnect; production defaults are 10 s .. 5 min.
+                HubRetryMinMs = 200, HubRetryMaxMs = 1000, HubRetryJitter = 0,
                 Info = L, Warn = L, Debug = L,
             });
             r.Start();
@@ -825,6 +827,81 @@ public partial class MultiLmEndToEndTests
     }
 
     [Fact]
+    public void HubRetryDelay_DoublesUpToTheCeiling()
+    {
+        Assert.Equal(10_000, RelayNode.HubRetryDelayMs(10_000, 300_000, 0, 0));
+        Assert.Equal(20_000, RelayNode.HubRetryDelayMs(10_000, 300_000, 1, 0));
+        Assert.Equal(40_000, RelayNode.HubRetryDelayMs(10_000, 300_000, 2, 0));
+        Assert.Equal(160_000, RelayNode.HubRetryDelayMs(10_000, 300_000, 4, 0));
+        Assert.Equal(300_000, RelayNode.HubRetryDelayMs(10_000, 300_000, 5, 0));
+        Assert.Equal(300_000, RelayNode.HubRetryDelayMs(10_000, 300_000, 20, 0));
+        var rng = new Random(1);
+        var jittered = RelayNode.HubRetryDelayMs(10_000, 300_000, 0, 0.2, rng);
+        Assert.InRange(jittered, 8_000, 12_000);
+    }
+
+    [Fact]
+    public async Task EmptyHubHost_DoesNotTryToReconnect()
+    {
+        // Live bug 2026-11-22: Local mode sets HubHost to "" and the tunnel loop
+        // spammed "reconnecting to the hub" every 10 s without ever reaching a hub.
+        var net = NextIp();
+        var log = new List<string>();
+        void L(string s) { lock (log) log.Add(s); }
+        await using var r = new RelayNode(new RelayOptions
+        {
+            LanIp = IPAddress.Parse(net + "1"), HubHost = "", HubPort = 48100, RelayId = "local",
+            Token = TokBytes, SessionPort = 0, Discovery = false, LocalFallback = true,
+            HubRetryMinMs = 20, HubRetrySummaryMs = 50, Info = L, Warn = L, Debug = L,
+        });
+        r.Start();
+        await Task.Delay(300);
+        lock (log)
+        {
+            Assert.DoesNotContain(log, l => l.Contains("reconnecting to the hub"));
+            Assert.DoesNotContain(log, l => l.Contains("unavailable"));
+            Assert.DoesNotContain(log, l => l.Contains("still can't reach the hub"));
+        }
+        Assert.False(r.HubConnected);
+    }
+
+    [Fact]
+    public async Task UnreachableHub_LogsFirstErrorThenASummary_NotReconnectSpam()
+    {
+        var net = NextIp();
+        var log = new List<string>();
+        void L(string s) { lock (log) log.Add(s); }
+        await using var r = new RelayNode(new RelayOptions
+        {
+            LanIp = IPAddress.Parse(net + "1"), HubHost = "127.0.0.1", HubPort = 1, RelayId = "home-a",
+            Token = TokBytes, SessionPort = 0, Discovery = false, LocalFallback = true,
+            HubRetryMinMs = 40, HubRetryMaxMs = 80, HubRetrySummaryMs = 150, HubRetryJitter = 0,
+            Info = L, Warn = L, Debug = L,
+        });
+        r.Start();
+        Assert.True(await Until(() => { lock (log) return log.Any(l => l.Contains("unavailable")); }, 3000), string.Join("\n", log));
+        await Task.Delay(80);
+        lock (log)
+        {
+            Assert.Equal(1, log.Count(l => l.Contains("unavailable")));
+            Assert.Equal(0, log.Count(l => l.Contains("reconnecting to the hub")));
+            Assert.Equal(0, log.Count(l => l.Contains("still can't reach the hub")));
+        }
+        Assert.True(await Until(() => { lock (log) return log.Any(l => l.Contains("still can't reach the hub")); }, 2000), string.Join("\n", log));
+        await Task.Delay(200);
+        lock (log)
+        {
+            Assert.Equal(1, log.Count(l => l.Contains("unavailable")));
+            Assert.Equal(0, log.Count(l => l.Contains("reconnecting to the hub")));
+            var summaries = log.Where(l => l.Contains("still can't reach the hub")).ToList();
+            Assert.True(summaries.Count is >= 1 and <= 3, string.Join("\n", log));
+            Assert.Contains("tries", summaries[0], StringComparison.Ordinal);
+            Assert.Contains("last error", summaries[0], StringComparison.Ordinal);
+        }
+        Assert.False(r.HubConnected);
+    }
+
+    [Fact]
     public async Task HubSilence_ReconnectsAndRejoins()
     {
         // Live bug 2026-11-18: "hub stopped answering" returned from the receive loop and never
@@ -838,7 +915,7 @@ public partial class MultiLmEndToEndTests
         lock (rig.Log) joined = rig.Log.Count(l => l.Contains("joined LM"));
         rig.Hub.MuteConnectedRelays();
         Assert.True(await Until(() => rig.Logged("hub stopped answering"), 5000), rig.All());
-        Assert.True(await Until(() => rig.Logged("reconnecting to the hub"), 3000), rig.All());
+        Assert.False(rig.Logged("reconnecting to the hub"));
         Assert.True(await Until(() =>
         {
             lock (rig.Log) return rig.Log.Count(l => l.Contains("joined LM")) > joined;

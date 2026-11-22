@@ -59,6 +59,14 @@ public sealed class RelayOptions
     public string? LinkStatusFile { get; init; }
     /// <summary>Give up on a quiet hub connection after this long (no messages in either direction we can see).</summary>
     public int DeadAfterMs { get; init; } = RelayDefaults.DeadAfterMs;
+    /// <summary>First wait after the hub drops, in ms. Doubles each try up to <see cref="HubRetryMaxMs"/>.</summary>
+    public int HubRetryMinMs { get; init; } = 10_000;
+    /// <summary>Ceiling for the reconnect wait (~5 min by default).</summary>
+    public int HubRetryMaxMs { get; init; } = 300_000;
+    /// <summary>While the hub is down, log one summary at most this often (~5 min by default).</summary>
+    public int HubRetrySummaryMs { get; init; } = 300_000;
+    /// <summary>Jitter fraction on the reconnect wait (0.2 = ±20%). 0 = no jitter (tests).</summary>
+    public double HubRetryJitter { get; init; } = 0.2;
     public Action<string> Info { get; init; } = _ => { };
     public Action<string> Warn { get; init; } = _ => { };
     public Action<string> Debug { get; init; } = _ => { };
@@ -634,12 +642,39 @@ public sealed class RelayNode : IAsyncDisposable
         try { tcp.Dispose(); } catch { }
     }
 
+    /// <summary>Reconnect wait: <paramref name="minMs"/>, then 2×, 4×, … up to <paramref name="maxMs"/>, with optional jitter.</summary>
+    public static int HubRetryDelayMs(int minMs, int maxMs, int attempt, double jitter, Random? rng = null)
+    {
+        if (minMs < 1) minMs = 1;
+        if (maxMs < minMs) maxMs = minMs;
+        var wait = (double)minMs * Math.Pow(2, Math.Max(0, attempt));
+        if (wait > maxMs) wait = maxMs;
+        if (jitter > 0)
+        {
+            rng ??= Random.Shared;
+            var span = Math.Clamp(jitter, 0, 0.5);
+            wait *= 1.0 - span + rng.NextDouble() * 2 * span;
+        }
+        var n = (int)Math.Round(wait);
+        if (n < 1) n = 1;
+        if (n > maxMs) n = maxMs;
+        return n;
+    }
+
     private async Task TunnelLoop()
     {
-        var backoff = new[] { 1000, 2000, 5000, 10000 };
+        // Local mode (and any stand-in with no hub address) must not try to connect:
+        // ConnectAsync("") throws and used to warn about reconnecting every 10 seconds.
+        if (string.IsNullOrWhiteSpace(_o.HubHost)) return;
+
         var attempt = 0;
+        var fails = 0;
         var announcedDown = false;
         string? lastDownReason = null;
+        var lastSummaryAt = DateTime.MinValue;
+        var minMs = _o.HubRetryMinMs > 0 ? _o.HubRetryMinMs : 10_000;
+        var maxMs = _o.HubRetryMaxMs > 0 ? _o.HubRetryMaxMs : 300_000;
+        var summaryMs = _o.HubRetrySummaryMs > 0 ? _o.HubRetrySummaryMs : 300_000;
         while (!_cts.IsCancellationRequested)
         {
             TcpClient? tcp = null;
@@ -690,28 +725,36 @@ public sealed class RelayNode : IAsyncDisposable
                     _tunnel = conn;
                 }
                 foreach (var (k, kind, p) in flush) SendToHub(TunnelMessage.App(k, kind, p));
+                _o.Info(announcedDown ? $"reconnected to the hub (port {_o.HubPort})" : $"connected to the hub (port {_o.HubPort})");
                 attempt = 0;
+                fails = 0;
                 announcedDown = false;
-                _o.Info($"connected to the hub (port {_o.HubPort})");
+                lastDownReason = null;
+                lastSummaryAt = DateTime.MinValue;
                 await RunTunnel(conn);
                 _o.Warn("hub connection closed");
             }
             catch (OperationCanceledException) when (_cts.IsCancellationRequested) { break; }
             catch (LmJoinException jx)
             {
+                fails++;
+                lastDownReason = jx.Message;
                 if (LastJoinError != jx.Message)
                     _o.Warn($"hub refused LM '{_o.Lm ?? "(hub default)"}': {jx.Message}{(_o.LocalFallback ? "; answering cabs locally" : "; cabs get no answers")}. Retrying every {_o.JoinRetryMs / 1000} s.");
                 LastJoinError = jx.Message;
                 announcedDown = true;
                 attempt = int.MaxValue / 2;
+                if (lastSummaryAt == DateTime.MinValue) lastSummaryAt = DateTime.UtcNow;
             }
             catch (Exception ex)
             {
+                fails++;
                 var what = Describe(ex);
                 if (!announcedDown || (ex is TunnelAuthException && what != lastDownReason))
                     _o.Warn($"hub (port {_o.HubPort}) unavailable: {Describe(ex)}{(_o.LocalFallback ? "; answering cabs locally until it is back" : "")}");
                 announcedDown = true;
                 lastDownReason = what;
+                if (lastSummaryAt == DateTime.MinValue) lastSummaryAt = DateTime.UtcNow;
             }
             finally
             {
@@ -753,9 +796,17 @@ public sealed class RelayNode : IAsyncDisposable
             }
 
             if (_cts.IsCancellationRequested) break;
-            var wait = attempt >= int.MaxValue / 2 ? _o.JoinRetryMs : backoff[Math.Min(attempt, backoff.Length - 1)];
+            var wait = attempt >= int.MaxValue / 2 ? _o.JoinRetryMs : HubRetryDelayMs(minMs, maxMs, attempt, _o.HubRetryJitter);
             attempt = attempt >= int.MaxValue / 2 ? 0 : attempt + 1;
-            _o.Warn($"reconnecting to the hub in {wait / 1000.0:0.#} s");
+            if (fails > 0 && lastDownReason is not null)
+            {
+                var now = DateTime.UtcNow;
+                if (lastSummaryAt != DateTime.MinValue && (now - lastSummaryAt).TotalMilliseconds >= summaryMs)
+                {
+                    _o.Warn($"still can't reach the hub ({fails} tries, last error {lastDownReason})");
+                    lastSummaryAt = now;
+                }
+            }
             try { await Task.Delay(wait, _cts.Token); } catch (OperationCanceledException) { break; }
         }
     }
