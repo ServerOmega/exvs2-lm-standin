@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Built-in LM relays in-store messages between local cabs (fix).** The real LM relays each cab's new-terminal
+  (ULG 3), state (ULG 4) and entry-card (ULG 5) message to every other linked cab. The hub did this in relay mode,
+  but a relay node answering locally (Client "Local" mode, or hub down/refused) dropped them, so the cabs never
+  heard each other's card session. Suspected cause of names going blank after a match in time rental with the
+  built-in LM (official LM keeps them). Local cabs now get them, same as from the hub.
 - **Time rental (`lmSettings.groups[n].timeRental`, `--lm-time-rental 0|1`, settings menu L page).** 1 makes
   the cabs offer time rental at CREDIT MODE SELECT. The field was confirmed on 2026-11-24 by diffing the real LM's
   `testmode_lm.json` before/after turning it on (one key changed; the cabs copied it into `testmode_pcb.json`).
