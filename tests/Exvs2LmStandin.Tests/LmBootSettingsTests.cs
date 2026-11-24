@@ -84,7 +84,7 @@ public class LmBootSettingsTests
     {
         var s = new LmBootSettings { TotalConnectionNum = 16 };
         var g = s.Group(0);
-        g.ConnectionNum = 16; g.BattleMode = 0; g.CpuMode = 0; g.TrainingMode = 0; g.FreePlay = 0;
+        g.ConnectionNum = 16; g.BattleMode = 0; g.CpuMode = 0; g.TrainingMode = 0; g.FreePlay = 0; g.TimeRental = 0;
         Assert.Equal(Boot(null), Boot(s), new PairEq());
     }
 
@@ -103,6 +103,8 @@ public class LmBootSettingsTests
         new object[] { "trainingMode", 0, 52, 2 },
         new object[] { "freePlay", 0, 76, 1 },
         new object[] { "freePlay", 1, 116, 1 },
+        new object[] { "timeRental", 0, 56, 1 },
+        new object[] { "timeRental", 2, 136, 1 },
         new object[] { "battleMode", 2, 124, 5 },
     };
 
@@ -119,6 +121,27 @@ public class LmBootSettingsTests
         Assert.Equal(value, I32(n10, off10));
         Assert.Equal(Enumerable.Range(off10 + LmBootSettings.Mirror9Delta, 4).Where(i => old9[i] != n9[i]), Diff(old9, n9));
         Assert.Equal(value, I32(n9, off10 + LmBootSettings.Mirror9Delta));
+    }
+
+    [Fact]
+    public void TimeRental_Group0_Is10rOffset56_9rOffset260_AndRoundTrips()
+    {
+        // 2026-11-24: the official LM's testmode_lm.json changed only settingFile[0].group[0].timeRental (0 -> 1).
+        Assert.Equal(56, LmBootSettings.Record0In10 + LmBootSettings.OffGroups + LmBootSettings.GroupTimeRental);
+        Assert.Equal(0, I32(Template10, 56));
+        var c = StandinConfig.FromJson("""{ "lmSettings": { "groups": [ { "timeRental": 1 } ] } }""");
+        Assert.Empty(c.Validate());
+        Assert.Equal(1, c.LmSettings!.Groups![0]!.TimeRental);
+        Assert.False(c.LmSettings.IsEmpty);
+        Assert.Equal("groups[0].timeRental=1", c.LmSettings.Summary());
+        Assert.Contains(c.LmSettings.Describe(), l => l.Contains("timeRental 1 (set)"));
+        var (n10, n9) = Boot(c.LmSettings);
+        Assert.Equal(1, I32(n10, 56));
+        Assert.Equal(1, I32(n9, 260));
+        Assert.Equal(1, c.LmSettings.Clone().Groups![0]!.TimeRental);
+        var cl = new StandinConfig();
+        Assert.Empty(CommandLine.Apply(cl, new[] { "--lm-time-rental", "1" }));
+        Assert.Equal(1, cl.LmSettings!.Groups![0]!.TimeRental);
     }
 
     [Fact]
@@ -141,6 +164,8 @@ public class LmBootSettingsTests
     [InlineData("cpuMode", 2)]
     [InlineData("trainingMode", 3)]
     [InlineData("freePlay", 2)]
+    [InlineData("timeRental", 2)]
+    [InlineData("timeRental", -1)]
     public void Validate_RejectsOutOfRange(string field, int v)
     {
         var s = new LmBootSettings();

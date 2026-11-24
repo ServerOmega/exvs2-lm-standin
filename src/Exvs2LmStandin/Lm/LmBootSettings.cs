@@ -36,7 +36,7 @@ public sealed class LmBootSettings
     public const int OffTotalConnectionNum = 0;
     public const int OffGroups = 12;
     public const int GroupSize = 40;
-    public const int GroupConnectionNum = 0, GroupBattleMode = 4, GroupCpuMode = 8, GroupTrainingMode = 12, GroupFreePlay = 36;
+    public const int GroupConnectionNum = 0, GroupBattleMode = 4, GroupCpuMode = 8, GroupTrainingMode = 12, GroupTimeRental = 16, GroupFreePlay = 36;
 
     public const int MaxConnections = 16;
 
@@ -52,6 +52,7 @@ public sealed class LmBootSettings
         ("cpuMode", 0, 1, "CPU battles (seen 0 and 1)"),
         ("trainingMode", 0, 2, "training mode (seen 0 and 2)"),
         ("freePlay", 0, 1, "0 = coins, 1 = free play"),
+        ("timeRental", 0, 1, "0 = off, 1 = time rental offered at CREDIT MODE SELECT (cost: coinCostSetting.timeRentalCost)"),
     };
 
     [JsonIgnore]
@@ -112,6 +113,7 @@ public sealed class LmBootSettings
             if (g.CpuMode is int c) yield return (baseOff + GroupCpuMode, c, $"groups[{i}].cpuMode");
             if (g.TrainingMode is int d) yield return (baseOff + GroupTrainingMode, d, $"groups[{i}].trainingMode");
             if (g.FreePlay is int f) yield return (baseOff + GroupFreePlay, f, $"groups[{i}].freePlay");
+            if (g.TimeRental is int tr) yield return (baseOff + GroupTimeRental, tr, $"groups[{i}].timeRental");
         }
         foreach (var r in Raw ?? new()) yield return (r.Offset, r.Value, $"raw@{r.Offset} (unverified)");
     }
@@ -143,7 +145,7 @@ public sealed class LmBootSettings
         {
             var o = Record0In10 + OffGroups + GroupSize * i;
             var parts = new List<string>();
-            foreach (var (key, rel) in new[] { ("connectionNum", GroupConnectionNum), ("battleMode", GroupBattleMode), ("cpuMode", GroupCpuMode), ("trainingMode", GroupTrainingMode), ("freePlay", GroupFreePlay) })
+            foreach (var (key, rel) in new[] { ("connectionNum", GroupConnectionNum), ("battleMode", GroupBattleMode), ("cpuMode", GroupCpuMode), ("trainingMode", GroupTrainingMode), ("timeRental", GroupTimeRental), ("freePlay", GroupFreePlay) })
                 parts.Add($"{key} {R(o + rel).ToString(CultureInfo.InvariantCulture)}{Mark($"groups[{i}].{key}")}");
             yield return $"group[{i}] " + string.Join(", ", parts);
         }
@@ -162,15 +164,18 @@ public sealed class LmGroupSettings
     public int? CpuMode { get; set; }
     public int? TrainingMode { get; set; }
     public int? FreePlay { get; set; }
+    /// <summary><c>group[g].timeRental</c> (+16): 1 = the cab offers time rental at CREDIT MODE SELECT. Real-LM file diff
+    /// 2026-11-24 (official LM test menu, one change: 0 -> 1); wire slot from the parser's key order (docs/PROTOCOL.md §5).</summary>
+    public int? TimeRental { get; set; }
 
-    [JsonIgnore] public bool IsEmpty => ConnectionNum is null && BattleMode is null && CpuMode is null && TrainingMode is null && FreePlay is null;
+    [JsonIgnore] public bool IsEmpty => ConnectionNum is null && BattleMode is null && CpuMode is null && TrainingMode is null && FreePlay is null && TimeRental is null;
 
     public LmGroupSettings Clone() => (LmGroupSettings)MemberwiseClone();
 
     public int? Get(string key) => key switch
     {
         "connectionNum" => ConnectionNum, "battleMode" => BattleMode, "cpuMode" => CpuMode,
-        "trainingMode" => TrainingMode, "freePlay" => FreePlay, _ => throw new ArgumentException(key),
+        "trainingMode" => TrainingMode, "freePlay" => FreePlay, "timeRental" => TimeRental, _ => throw new ArgumentException(key),
     };
 
     public void Set(string key, int? v)
@@ -182,6 +187,7 @@ public sealed class LmGroupSettings
             case "cpuMode": CpuMode = v; break;
             case "trainingMode": TrainingMode = v; break;
             case "freePlay": FreePlay = v; break;
+            case "timeRental": TimeRental = v; break;
             default: throw new ArgumentException(key);
         }
     }

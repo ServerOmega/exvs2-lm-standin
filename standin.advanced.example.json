@@ -20,7 +20,7 @@
   "lmSettings": {
     "totalConnectionNum": null,
     "groups": [
-      { "connectionNum": null, "battleMode": null, "cpuMode": null, "trainingMode": null, "freePlay": null }
+      { "connectionNum": null, "battleMode": null, "cpuMode": null, "trainingMode": null, "freePlay": null, "timeRental": null }
     ],
     "raw": []
   }

@@ -118,7 +118,7 @@ public static class SettingsCatalog
 
     static SettingDef LmGroup0(string key, string label, string help, string[]? choices)
     {
-        var rel = key switch { "connectionNum" => 0, "battleMode" => 4, "cpuMode" => 8, "trainingMode" => 12, _ => 36 };
+        var rel = key switch { "connectionNum" => 0, "battleMode" => 4, "cpuMode" => 8, "trainingMode" => 12, "timeRental" => 16, _ => 36 };
         var off = Exvs2LmStandin.Lm.LmBootSettings.Record0In10 + Exvs2LmStandin.Lm.LmBootSettings.OffGroups + rel;
         return new SettingDef
         {
@@ -144,6 +144,7 @@ public static class SettingsCatalog
             Set = (c, v) => LmInt(v, n => { if (n is null && c.LmSettings is null) return; c.LmSettings ??= new(); c.LmSettings.TotalConnectionNum = n; TidyLm(c); }),
             FileValue = c => c.LmSettings },
         LmGroup0("freePlay", "LM: free play", "1 = free play, 0 = coins (group 0). Not yet tested on a real cab.", new[] { Template, "0", "1" }),
+        LmGroup0("timeRental", "LM: time rental", "1 = cabs offer time rental (5 credits, 30 min) at CREDIT MODE SELECT; players keep their names between matches (group 0).", new[] { Template, "0", "1" }),
         LmGroup0("battleMode", "LM: battle mode", "0 = online (WAN); 1-6 = in-store/LAN. Keep 0 for online play.", new[] { Template, "0", "1", "2", "3", "4", "5", "6" }),
         LmGroup0("cpuMode", "LM: CPU mode", "CPU battles setting, 0-1 (group 0). Not yet tested on a real cab.", new[] { Template, "0", "1" }),
         LmGroup0("trainingMode", "LM: training mode", "Training mode setting, 0-2 (group 0). Not yet tested on a real cab.", new[] { Template, "0", "1", "2" }),

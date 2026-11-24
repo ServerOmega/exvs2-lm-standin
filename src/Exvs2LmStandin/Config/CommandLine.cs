@@ -22,7 +22,7 @@ public static class CommandLine
         ["logDir"] = new[] { "--log-dir", "--log" }, ["logLevel"] = new[] { "--log-level" }, ["rawPackets"] = new[] { "--raw", "--no-raw" },
         ["logMaxSizeMb"] = new[] { "--log-max-mb" }, ["logMaxFiles"] = new[] { "--log-max-files" }, ["headless"] = new[] { "--headless", "--interactive" },
         ["consoleColors"] = new[] { "--no-color", "--no-colors" }, ["verbose"] = new[] { "--verbose", "--details" },
-        ["lmSettings"] = new[] { "--lm-total-connections", "--lm-connection-num", "--lm-battle-mode", "--lm-cpu-mode", "--lm-training-mode", "--lm-free-play" },
+        ["lmSettings"] = new[] { "--lm-total-connections", "--lm-connection-num", "--lm-battle-mode", "--lm-cpu-mode", "--lm-training-mode", "--lm-free-play", "--lm-time-rental" },
     };
 
     /// <summary>True when <paramref name="args"/> sets <paramref name="key"/>.</summary>
@@ -83,6 +83,7 @@ public static class CommandLine
                 case "--lm-cpu-mode": if (Int() is { } cm) (c.LmSettings ??= new()).Group(0).CpuMode = cm; break;
                 case "--lm-training-mode": if (Int() is { } tm) (c.LmSettings ??= new()).Group(0).TrainingMode = tm; break;
                 case "--lm-free-play": if (Int() is { } fp) (c.LmSettings ??= new()).Group(0).FreePlay = fp; break;
+                case "--lm-time-rental": if (Int() is { } trn) (c.LmSettings ??= new()).Group(0).TimeRental = trn; break;
                 case "--no-respond": c.Respond = false; break;
                 case "--no-session-request": c.SessionRequestOnHello = false; break;
                 case "--session-request-on-hello": c.SessionRequestOnHello = true; break;
@@ -120,6 +121,7 @@ public static class CommandLine
           --no-color               plain text screen (no colours, no full-screen menu)
         LM settings sent to cabs at boot (override "lmSettings"; restart + cab reboot; docs/PROTOCOL.md §5):
           --lm-free-play 0|1       group 0 free play
+          --lm-time-rental 0|1     group 0 time rental (CREDIT MODE SELECT)
           --lm-battle-mode 0-6     group 0 battle mode (0 = online; keep 0 for online play)
           --lm-cpu-mode 0|1        group 0 CPU mode
           --lm-training-mode 0-2   group 0 training mode
