@@ -385,9 +385,11 @@ a prototype, not yet tested with a real cab. See [docs/RELAY.md](docs/RELAY.md).
 
 ## Known limitations
 
-- **Replays are not recorded.** After results the cab asks the LM to take the replay
-  (ULG 24/25/26); the stand-in does not answer these yet, so nothing is written to
-  `replay_store`. Matches themselves are not affected.
+- **Replays (built-in LM in the Client only).** After results the cab offers its replay to the LM
+  (ULG 24/25/26). When `RelayOptions.ReplayFolder` is set (the Client sets it to the LM's game
+  folder), the stand-in takes it and writes the `.bin` and a `replay_list.json` entry into that
+  folder's `29/replay_store`, like the real LM (PROTOCOL.md §7). The standalone stand-in and relay
+  command lines don't save replays yet. Matches are not affected either way.
 - **LM settings: only part is editable, and not yet tried on a real cab.** Free play, battle mode,
   CPU mode, training mode and cab counts can be set with `lmSettings` ([LM settings](#lm-settings-sent-to-cabs)).
   Their byte positions are checked against a real LM's settings file, but a real-cab test that the
