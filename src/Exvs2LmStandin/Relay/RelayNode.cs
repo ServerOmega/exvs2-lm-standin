@@ -570,12 +570,34 @@ public sealed class RelayNode : IAsyncDisposable
         Interlocked.Increment(ref LocalAnswers);
         foreach (var o in cab.Local.Handle(kind, payload, out _, out _))
         {
-            if (o.ToOthers) continue; // in-store relays need the hub's view of all cabs
+            if (o.ToOthers) { RelayToLocalCabs(cab, o); continue; }
             if (o.DelayMs > 0) { var c = cab; var oo = o; _ = Task.Run(async () => { await Task.Delay(oo.DelayMs); await EnqueueAndSend(c, oo.Kind, oo.Payload); }); }
             else sends.AddRange(cab.Link.Enqueue(o.Kind, o.Payload, Now));
         }
         return sends;
     }
+
+    /// <summary>[2026-11-24] The real LM is the store's terminal hub: it relays each cab's new-terminal (id 3), state (id 4)
+    /// and entry card (id 5) to every other linked cab. The hub does this for relay mode; a built-in LM answering
+    /// locally (Local mode, or the hub is down) used to drop them, so in-store cabs never heard each other's card
+    /// session or card. Only cabs answered here get them: while the hub is up it relays for the cabs it serves.
+    /// Call under _lock.</summary>
+    private void RelayToLocalCabs(RelayCab from, LmOutbound o)
+    {
+        foreach (var other in _cabs.Values)
+        {
+            if (ReferenceEquals(other, from) || !other.Link.IsEstablished || !other.Up) continue;
+            if (_tunnel is not null && !other.Refused) continue;
+            Interlocked.Increment(ref _localRelays);
+            var peer = other.Link.Peer;
+            var parts = other.Link.Enqueue(o.Kind, (byte[])o.Payload.Clone(), Now);
+            _ = Task.Run(async () => { foreach (var d in parts) await SendUdp(d, peer); });
+        }
+    }
+
+    private long _localRelays;
+    /// <summary>In-store relays (ids 3/4/5) the built-in LM sent to other local cabs.</summary>
+    public long LocalRelays => Interlocked.Read(ref _localRelays);
 
     private async Task EnqueueAndSend(RelayCab cab, byte kind, byte[] payload)
     {
