@@ -509,6 +509,62 @@ public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper out
         Assert.Equal((4, 0), Id(gotB[1].M));                                    // relayed to b by the hub
     }
 
+    private static RelayNode LocalOnly(List<string> log) => new(new RelayOptions
+    {
+        LanIp = RelayLan, HubHost = "", RelayId = "local-test", SessionPort = 0, Discovery = false,
+        Info = s => { lock (log) log.Add(s); }, Warn = s => { lock (log) log.Add(s); }, Debug = _ => { },
+    });
+
+    /// <summary>[2026-11-24] Built-in LM in Local mode (no hub): like the real LM, it relays a cab's state (id 4) and
+    /// entry card (id 5) to the other cabs. Before, only the hub did, so local cabs never heard each other.</summary>
+    [Fact]
+    public async Task TwoCabs_LocalOnly_GetEachOthersStateAndCard()
+    {
+        var ev = Fixture();
+        var log = new List<string>();
+        await using var relay = LocalOnly(log);
+        relay.Start();
+        await using var a = new SimCab(new IPEndPoint(RelayLan, relay.SessionPort));
+        await using var b = new SimCab(new IPEndPoint(RelayLan, relay.SessionPort));
+        await a.ConnectAsync(); await b.ConnectAsync();
+        await a.SendAsync(0, ev.Single(e => e.Dir == "cab" && e.Seq == 1).Bytes);
+        await b.SendAsync(0, ev.Single(e => e.Dir == "cab" && e.Seq == 1).Bytes);
+        await a.WaitFor(1); var before = (await b.WaitFor(1)).Count;
+        Assert.False(relay.HubConnected);
+
+        await a.SendAsync(2, ev.Single(e => e.Dir == "cab" && e.Seq == 15).Bytes); // a's state (id 8)
+        var gotB = await b.WaitFor(before + 1);
+        Assert.Equal((4, 0), Id(gotB[before].M));                                   // relayed to b locally
+
+        var card = new byte[80];                                                      // synthetic card insert
+        BinaryPrimitives.WriteUInt32LittleEndian(card, 80); BinaryPrimitives.WriteUInt16LittleEndian(card.AsSpan(4), 11);
+        "TESTCARD00000000000000000000000"u8.ToArray().CopyTo(card, 28);
+        await a.SendAsync(2, card);
+        gotB = await b.WaitFor(before + 2);
+        Assert.Equal((5, 0), Id(gotB[before + 1].M));
+        Assert.DoesNotContain(gotB.Skip(before), g => Id(g.M) == (11, 1));          // a's own reply stays with a
+        Assert.Equal(2, relay.LocalRelays);
+    }
+
+    [Fact]
+    public async Task OneCab_LocalOnly_RelaysNothing()
+    {
+        var ev = Fixture();
+        var log = new List<string>();
+        await using var relay = LocalOnly(log);
+        relay.Start();
+        await using var a = new SimCab(new IPEndPoint(RelayLan, relay.SessionPort));
+        await a.ConnectAsync();
+        await a.SendAsync(0, ev.Single(e => e.Dir == "cab" && e.Seq == 1).Bytes);
+        await a.WaitFor(1);
+        await a.SendAsync(2, ev.Single(e => e.Dir == "cab" && e.Seq == 15).Bytes);
+        var got = await a.WaitFor(3);
+        Assert.Equal(new[] { (4, 0), (31, 1) }, got.Skip(1).Take(2).Select(g => Id(g.M)));  // reply + ack, no echo of its own relay
+        await Task.Delay(200);
+        Assert.Equal(3, (await a.WaitFor(99, 50)).Count);
+        Assert.Equal(0, relay.LocalRelays);
+    }
+
     [Fact]
     public async Task HubDown_RelayAnswersLocally_SoTheCabStillBoots()
     {
