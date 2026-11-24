@@ -33,6 +33,14 @@ public sealed class RelayOptions
     public bool LocalFallback { get; init; } = true;
     /// <summary>Answer clock-sync (kind 4) here: it carries timestamps, so it must not wait for the internet.</summary>
     public bool LocalClock { get; init; } = true;
+    /// <summary>Save the replays cabs send after each match (ULG 24/25/26) into this game folder's 29/replay_store,
+    /// like the real LM does in its own folder. Answered here even while relaying (a hub can't write this PC's files).
+    /// Null/blank = off: the offers go unanswered as before and the cab keeps going.</summary>
+    public string? ReplayFolder { get; init; }
+    /// <summary>Where the previous replay_list.json is copied before each change (null = no copies).</summary>
+    public string? ReplayBackupDir { get; init; }
+    /// <summary>Told after each received replay is written (or not), off the network thread.</summary>
+    public Action<Exvs2LmStandin.Replays.ReplaySaveResult>? ReplaySaved { get; init; }
     /// <summary>Test aid: extra round-trip time to the hub (half each way).</summary>
     public int InjectRttMs { get; init; }
     public int InjectJitterMs { get; init; }
@@ -162,6 +170,31 @@ public sealed class RelayNode : IAsyncDisposable
         _seats = new Exvs2LmStandin.Session.SeatGuard(options.SeatConflict);
         SeatChanger = new Exvs2LmStandin.Seat.SeatChanger(options.SeatChange,
             options.CabRunningCheck ?? new Exvs2LmStandin.Seat.DefaultCabRunningCheck(LiveLinksOnSeat));
+        if (!string.IsNullOrWhiteSpace(options.ReplayFolder))
+        {
+            var writer = new Exvs2LmStandin.Replays.ReplayStoreWriter(options.ReplayFolder) { BackupDir = options.ReplayBackupDir };
+            _replays = new Exvs2LmStandin.Replays.ReplayReceiver
+            {
+                Info = options.Info,
+                Warn = options.Warn,
+                Completed = up => _ = Task.Run(() => SaveReplay(writer, up)),
+            };
+        }
+    }
+
+    private readonly Exvs2LmStandin.Replays.ReplayReceiver? _replays;
+    /// <summary>Replays received and written since start (tests, status).</summary>
+    public int ReplaysSaved => Volatile.Read(ref _replaysSaved);
+    private int _replaysSaved;
+
+    private void SaveReplay(Exvs2LmStandin.Replays.ReplayStoreWriter writer, Exvs2LmStandin.Replays.ReplayUpload up)
+    {
+        Exvs2LmStandin.Replays.ReplaySaveResult r;
+        try { r = writer.Save(up.Body); }
+        catch (Exception ex) { r = new Exvs2LmStandin.Replays.ReplaySaveResult(false, null, false, "replay not saved: " + ex.Message); }
+        if (r.Saved) { Interlocked.Increment(ref _replaysSaved); _o.Info($"terminal {up.Terminal}: {r.Message}"); }
+        else _o.Warn($"terminal {up.Terminal}: {r.Message}");
+        try { _o.ReplaySaved?.Invoke(r); } catch { }
     }
 
     /// <summary>The web seat change handler (setting, file, cab-running check).</summary>
@@ -486,6 +519,11 @@ public sealed class RelayNode : IAsyncDisposable
                 }
                 var slot = LmApplication.ResyncSlot(m.Kind, m.Payload);
                 if (slot >= 0) cab.Last[slot] = (m.Kind, m.Payload);
+                if (_replays is not null && !cab.Refused && Exvs2LmStandin.Replays.ReplayReceiver.IsReplayMessage(m.Kind, m.Payload))
+                {
+                    foreach (var o in _replays.Handle(EpKey(from), m.Payload)) sends.AddRange(cab.Link.Enqueue(o.Kind, o.Payload, Now));
+                    continue;
+                }
                 if (m.Kind == 4 && _o.LocalClock)
                 {
                     foreach (var o in cab.Local.Handle(m.Kind, m.Payload, out _, out _)) sends.AddRange(cab.Link.Enqueue(o.Kind, o.Payload, Now));
@@ -594,6 +632,7 @@ public sealed class RelayNode : IAsyncDisposable
                         if (!cab.Link.IsEstablished) continue;
                         foreach (var d in cab.Link.Tick(Now)) batch.Add((d, cab.Link.Peer));
                     }
+                    _replays?.Sweep();
                     foreach (var d in _idleDowns.Where(x => Now >= x.DueMs).ToList())
                     {
                         _idleDowns.Remove(d);

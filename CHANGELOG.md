@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Replay saving (relay node / Client built-in LM).** The cab's replay offer after each match (ULG 24) is
+  answered the way the real LM does: empty return, ULG 25 "send it", then each 256-byte ULG 26 chunk is taken
+  and answered. The finished replay is checked (size, CRC-64, svd1 inner check, zlib, battle info) and written
+  to `<ReplayFolder>/29/replay_store` with a new first entry in `replay_list.json`. The svd1 "data check" turned
+  out to be a CRC-64 (XZ polynomial, no final XOR), so the list can now be rewritten safely; the old list is
+  backed up first and a list that fails its checks is left alone. Off unless `RelayOptions.ReplayFolder` is set.
+  Answered locally even while relaying. Not yet tested on a real cab. (PROTOCOL.md §7)
+
 - **LM settings sent to cabs are editable (`lmSettings`).** Free play, battle mode, CPU mode,
   training mode and cab counts of the active "GAME PCBs SETTING" can be set in `standin.json`
   (`"lmSettings"`), with `--lm-free-play` / `--lm-battle-mode` / `--lm-cpu-mode` /
