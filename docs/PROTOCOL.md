@@ -141,7 +141,7 @@ may reject a too-empty body.
 ## 4. What the stand-in deliberately does not do
 
 - Live monitor video (`LIVE*`, `LGLive*`)
-- Replay upload/download
+- Replay download / viewing (replay *saving* is in §7)
 - In-store LAN matchmaking (`LGEntryMatching`, `LGDecideTeam`, tournament host)
 - Cab↔cab battle channels (200–502, etc.)
 
@@ -397,3 +397,45 @@ cab, check the attract/credit screen; then `--lm-cpu-mode 1` / `--lm-training-mo
 - Store name is **not** an LM setting and is not in any LM->cab message. Each cab reports
   `LocName`/`LocNick`/`PrefCode`/`Addr0`/`Addr1` itself in `RegisterPcb` to the card server;
   those come from the cab's ALL.Net/auth layer.
+
+
+## 7. Replay saving (ULG 24 / 25 / 26), 2026-11-24
+
+How the real LM gets a replay after each match. Field layout from our own capture of the cab's ULG 24
+(2026-11-17) and from reading how the game handles these messages; content checks from our own save files.
+The real LM writes the files in **its own** folder (`<LM folder>/29/replay_store`), not on the cabs.
+
+All three are LM calls/returns framed like the others: `[u32 size][u16 id][u16 flag][u32][u32][u64 target][body]`;
+a return (flag 1) is 32 B: `+8` the call's `+8`, `+12` u32 a, `+16` u32 b, `+20` the call's u32 just before its
+tail, `+24` the call's last 8 bytes (the caller matches the answer with these two).
+
+| Step | Message | Layout |
+|------|---------|--------|
+| 1 | cab → LM **24** ReplayRecvCheck, 64 B | `+24` u32 sender role (1 = cab), `+28` terminal index, `+32` u32 replay size, `+40` u64 CRC-64 of the replay, `+48` u32 call id, `+56` tail |
+| 2 | LM → cab 24 return | a = b = 0 |
+| 3 | LM → cab **25** ReplaySendStart, 48 B | `+24` u32 LM index (0), `+28` u32 role (2 = LM). The cab waits ~5 s for this, then gives up. |
+| 4 | cab → LM **26** ReplayRecvUpdate, 320 B, one per 256 bytes | `+24` u32 last (1 on the final chunk), `+28` terminal, `+32` role, `+36` seq, `+40` offset, `+44` total, `+48` u32 length (≤ 256), `+52` data[256], `+308` u32 call id, `+312` tail |
+| 5 | LM → cab 26 return | a = bytes taken (the cab adds it to its offset; **0 makes the cab stop**), b = ms to wait before the next chunk (the real LM says 62). No answer within ~10 s also stops the cab. |
+
+The real LM only answers a 26 with a non-zero `a` for a cab that made a 24 offer; after the last chunk it checks
+the size and the CRC-64 and then saves.
+
+**Content.** The bytes sent are exactly the *body* of the game's `svd1` save container, so the `.bin` is
+`"svd1" | u32 1 | u64 body length | SHA-1(first 16 bytes + body) | body`, and the body is
+`u64 check | u32 zlib length | u16 0x0389 | u16 0x0064 | zlib(JSON)`. The 8-byte check, unknown until now, is a
+CRC-64 of the zlib bytes: reflected, polynomial `0xC96C5795D7870F42` (ECMA-182/XZ), initial value all ones, **no**
+final XOR. The CRC-64 in the 24 offer is the same function over the whole body. Checked on our replay files and
+`replay_list.json` (2026-11-24, all match).
+
+**Files.** `YYYYMMDD_hhmmss_xxxxxxxx.bin`, the UTC time from the replay's own `.data.m_SaveTimeUTC` (we bump the
+8-hex counter instead of overwriting). `replay_list.json` (same container) holds `.list.m_FileList.size` and,
+newest first at `[0]`, per entry: `m_FileName` (type 7, base64 of a 260-byte zero-padded
+`./29/replay_store/<name>`), `m_SaveTimePosixUTC` (= the replay's `m_SaveTimeUTC`, type 4 `[low, high]`), and every
+`m_GameVersion.*` and `m_BattleInfo.*` value copied unchanged from the replay (`.data.` prefix dropped). That copy
+matched the real LM's newest entry key for key and value for value.
+
+**Stand-in.** `Replays/ReplayReceiver` answers 24/26 and sends 25; `Replays/ReplayStoreWriter` writes the `.bin`
+unchanged and adds the list entry (temp file + move, old list copied to a backup folder first, a list that fails its
+own checks is left alone, nothing deleted, list capped at 300 entries with older files kept). The relay answers
+these locally even while relaying (`RelayOptions.ReplayFolder`; null = off, offers go unanswered as before).
+Not yet confirmed on a real cab.
