@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **LM traffic journal (`RelayOptions.TrafficLogDir`, diagnostics).** A payload-free JSON-lines record of each cab's
+  ULG messages to the relay node and the built-in LM's answers: time, seat, cab port, direction, id, flag, length and
+  the game's RPC name (ids 3-7 are LM-to-cab calls: AddTarget, SpreadInfo, NoticeEntryCardResult, SpreadPrepare,
+  StartInGame; 8-31 are cab-to-LM). Messages the built-in LM can't answer are marked `"unanswered"` and warned once
+  per cab and id. No message bytes are written. Keepalive noise (clock, ULG 31 acks, replay chunks, repeated ULG 8
+  states) is trimmed. For EXV-22 (names blank after the first match with the built-in LM).
 - **Built-in LM relays in-store messages between local cabs (fix).** The real LM relays each cab's new-terminal
   (ULG 3), state (ULG 4) and entry-card (ULG 5) message to every other linked cab. The hub did this in relay mode,
   but a relay node answering locally (Client "Local" mode, or hub down/refused) dropped them, so the cabs never

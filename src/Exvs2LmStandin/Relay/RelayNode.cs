@@ -36,6 +36,9 @@ public sealed class RelayOptions
     /// <summary>Save the replays cabs send after each match (ULG 24/25/26) into this game folder's 29/replay_store,
     /// like the real LM does in its own folder. Answered here even while relaying (a hub can't write this PC's files).
     /// Null/blank = off: the offers go unanswered as before and the cab keeps going.</summary>
+    /// <summary>[2026-11-24] Folder for the payload-free LM traffic journal (lm-traffic-YYYYMMDD.jsonl, see
+    /// <see cref="LmTrafficJournal"/>). Null = off.</summary>
+    public string? TrafficLogDir { get; init; }
     public string? ReplayFolder { get; init; }
     /// <summary>Where the previous replay_list.json is copied before each change (null = no copies).</summary>
     public string? ReplayBackupDir { get; init; }
@@ -167,6 +170,7 @@ public sealed class RelayNode : IAsyncDisposable
 
     public RelayNode(RelayOptions options)
     {
+        if (!string.IsNullOrWhiteSpace(options.TrafficLogDir)) _journal = new LmTrafficJournal(options.TrafficLogDir!);
         _o = options;
         _discovery = new DiscoveryService(options.LanIp, options.DiscoveryPort, 48000, options.Group) { AllowedCabs = options.AllowedCabs };
         _seats = new Exvs2LmStandin.Session.SeatGuard(options.SeatConflict);
@@ -185,6 +189,10 @@ public sealed class RelayNode : IAsyncDisposable
     }
 
     private readonly Exvs2LmStandin.Replays.ReplayReceiver? _replays;
+    private readonly LmTrafficJournal? _journal;
+    private readonly HashSet<string> _unansweredSaid = new();
+    /// <summary>Lines written to the traffic journal (tests).</summary>
+    public long JournalLines => _journal?.Lines ?? 0;
     /// <summary>Replays received and written since start (tests, status).</summary>
     public int ReplaysSaved => Volatile.Read(ref _replaysSaved);
     private int _replaysSaved;
@@ -523,6 +531,7 @@ public sealed class RelayNode : IAsyncDisposable
                 if (slot >= 0) cab.Last[slot] = (m.Kind, m.Payload);
                 if (_replays is not null && !cab.Refused && Exvs2LmStandin.Replays.ReplayReceiver.IsReplayMessage(m.Kind, m.Payload))
                 {
+                    _journal?.FromCab(CabTag(cab), SeatFor(cab.Link.Peer), m.Kind, m.Payload, "replay");
                     foreach (var o in _replays.Handle(EpKey(from), m.Payload)) sends.AddRange(cab.Link.Enqueue(o.Kind, o.Payload, Now));
                     continue;
                 }
@@ -535,6 +544,7 @@ public sealed class RelayNode : IAsyncDisposable
                 if (_tunnel is not null && !cab.Refused)
                 {
                     if (cab.Unanswered.Count < 64) cab.Unanswered.Add((m.Kind, m.Payload));
+                    _journal?.FromCab(CabTag(cab), SeatFor(cab.Link.Peer), m.Kind, m.Payload, "to hub");
                     toHub.Add(TunnelMessage.App(cab.Key, m.Kind, m.Payload));
                     continue;
                 }
@@ -570,13 +580,31 @@ public sealed class RelayNode : IAsyncDisposable
     {
         var sends = new List<byte[]>();
         Interlocked.Increment(ref LocalAnswers);
-        foreach (var o in cab.Local.Handle(kind, payload, out _, out _))
+        var outs = cab.Local.Handle(kind, payload, out _, out var ulgId);
+        if (kind == 2) NoteLocal(cab, payload, ulgId, outs);
+        foreach (var o in outs)
         {
             if (o.ToOthers) { RelayToLocalCabs(cab, o); continue; }
             if (o.DelayMs > 0) { var c = cab; var oo = o; _ = Task.Run(async () => { await Task.Delay(oo.DelayMs); await EnqueueAndSend(c, oo.Kind, oo.Payload); }); }
             else sends.AddRange(cab.Link.Enqueue(o.Kind, o.Payload, Now));
         }
         return sends;
+    }
+
+    private static string CabTag(RelayCab cab) => "port " + cab.Link.Peer.Port;
+
+    /// <summary>Journal one locally answered cab message and its answers; warn once per cab and id when there was none
+    /// (call under _lock).</summary>
+    private void NoteLocal(RelayCab cab, byte[] payload, ushort ulgId, IReadOnlyList<LmOutbound> outs)
+    {
+        if (!LmTrafficJournal.TryUlg(payload, out var id, out var flag)) return;
+        var answered = outs.Count > 0 || id == Exvs2LmStandin.Ulg.UlgIds.NoticeTournamentState;
+        var tag = CabTag(cab); var seat = SeatFor(cab.Link.Peer);
+        var written = _journal?.FromCab(tag, seat, 2, payload, answered ? null : "unanswered") ?? false;
+        if (written || id != Exvs2LmStandin.Ulg.UlgIds.Keepalive)
+            foreach (var o in outs) _journal?.ToCab(tag, seat, o.Kind, o.Payload, o.ToOthers);
+        if (!answered && _unansweredSaid.Add($"{tag}/{id}/{flag}"))
+            _o.Warn($"cab {cab.Link.Peer.Address} (seat {seat?.ToString() ?? "?"}) sent ULG {id} {LmTrafficJournal.NameOf(id)} flag {flag} ({payload.Length} B); the built-in LM has no answer for it");
     }
 
     /// <summary>[2026-11-24] The real LM is the store's terminal hub: it relays each cab's new-terminal (id 3), state (id 4)
@@ -1084,6 +1112,7 @@ public sealed class RelayNode : IAsyncDisposable
         _cts.Cancel();
         foreach (var (_, s) in _sockets) s.Dispose();
         try { await Task.WhenAll(_tasks).WaitAsync(TimeSpan.FromSeconds(3)); } catch { }
+        _journal?.Dispose();
         if (_toHub is not null) await _toHub.DisposeAsync();
         if (_fromHub is not null) await _fromHub.DisposeAsync();
     }

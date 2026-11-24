@@ -565,6 +565,62 @@ public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper out
         Assert.Equal(0, relay.LocalRelays);
     }
 
+    /// <summary>[2026-11-24] EXV-22: the traffic journal lists what each cab asks the built-in LM, flags what it can't
+    /// answer, and never writes message bytes (no card ids or names).</summary>
+    [Fact]
+    public async Task LocalOnly_TrafficJournal_ListsMessages_FlagsUnanswered_NoPayloadBytes()
+    {
+        var ev = Fixture();
+        var dir = Path.Combine(Path.GetTempPath(), "standin-journal-" + Guid.NewGuid().ToString("N"));
+        var log = new List<string>();
+        try
+        {
+            await using (var relay = new RelayNode(new RelayOptions
+            {
+                LanIp = RelayLan, HubHost = "", RelayId = "journal-test", SessionPort = 0, Discovery = false, TrafficLogDir = dir,
+                Info = s => { lock (log) log.Add(s); }, Warn = s => { lock (log) log.Add("WARN " + s); }, Debug = _ => { },
+            }))
+            {
+                relay.Start();
+                await using var a = new SimCab(new IPEndPoint(RelayLan, relay.SessionPort));
+                await a.ConnectAsync();
+                await a.SendAsync(0, ev.Single(e => e.Dir == "cab" && e.Seq == 1).Bytes);
+                await a.WaitFor(1);
+                var state = ev.Single(e => e.Dir == "cab" && e.Seq == 15).Bytes;
+                await a.SendAsync(2, state);
+                await a.SendAsync(2, state);                                      // same state again: trimmed
+                var card = new byte[80];
+                BinaryPrimitives.WriteUInt32LittleEndian(card, 80); BinaryPrimitives.WriteUInt16LittleEndian(card.AsSpan(4), 11);
+                "TESTCARD00000000000000000000000"u8.ToArray().CopyTo(card, 28);
+                await a.SendAsync(2, card);
+                var decide = new byte[48];
+                BinaryPrimitives.WriteUInt32LittleEndian(decide, 48); BinaryPrimitives.WriteUInt16LittleEndian(decide.AsSpan(4), 13);
+                await a.SendAsync(2, decide);
+                await a.SendAsync(2, decide);
+                var sw = Stopwatch.StartNew();
+                while (relay.JournalLines < 7 && sw.ElapsedMilliseconds < 5000) await Task.Delay(10);
+                await Task.Delay(200);
+            }
+            var file = Directory.GetFiles(dir, "lm-traffic-*.jsonl").Single();
+            var text = File.ReadAllText(file);
+            Assert.DoesNotContain("TESTCARD", text);
+            var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonDocument.Parse(l).RootElement).ToList();
+            string Key(JsonElement e) => $"{e.GetProperty("dir").GetString()} {e.GetProperty("id").GetInt32()}/{e.GetProperty("flag").GetInt32()}";
+            var keys = lines.Select(Key).ToList();
+            Assert.Equal(1, keys.Count(k => k == "cab>lm 8/0"));                     // the repeated state is trimmed
+            Assert.Contains("lm>cab 4/0", keys);
+            Assert.Contains("cab>lm 11/0", keys);
+            Assert.Contains("lm>cab 5/0", keys);
+            Assert.Contains("lm>cab 11/1", keys);
+            var decides = lines.Where(e => Key(e) == "cab>lm 13/0").ToList();
+            Assert.Equal(2, decides.Count);
+            Assert.All(decides, e => Assert.Equal("unanswered", e.GetProperty("note").GetString()));
+            Assert.Equal("LGDecideTeam", decides[0].GetProperty("rpc").GetString());
+            lock (log) Assert.Single(log, l => l.StartsWith("WARN") && l.Contains("ULG 13 LGDecideTeam"));
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
     [Fact]
     public async Task HubDown_RelayAnswersLocally_SoTheCabStillBoots()
     {
