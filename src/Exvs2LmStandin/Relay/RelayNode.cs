@@ -39,6 +39,8 @@ public sealed class RelayOptions
     public string? ReplayFolder { get; init; }
     /// <summary>Where the previous replay_list.json is copied before each change (null = no copies).</summary>
     public string? ReplayBackupDir { get; init; }
+    /// <summary>[2026-11-24] Where a received body that isn't recognised as a replay is kept (at most 20; null = not kept).</summary>
+    public string? ReplayRejectDir { get; init; }
     /// <summary>Told after each received replay is written (or not), off the network thread.</summary>
     public Action<Exvs2LmStandin.Replays.ReplaySaveResult>? ReplaySaved { get; init; }
     /// <summary>Test aid: extra round-trip time to the hub (half each way).</summary>
@@ -172,7 +174,7 @@ public sealed class RelayNode : IAsyncDisposable
             options.CabRunningCheck ?? new Exvs2LmStandin.Seat.DefaultCabRunningCheck(LiveLinksOnSeat));
         if (!string.IsNullOrWhiteSpace(options.ReplayFolder))
         {
-            var writer = new Exvs2LmStandin.Replays.ReplayStoreWriter(options.ReplayFolder) { BackupDir = options.ReplayBackupDir };
+            var writer = new Exvs2LmStandin.Replays.ReplayStoreWriter(options.ReplayFolder) { BackupDir = options.ReplayBackupDir, RejectDir = options.ReplayRejectDir };
             _replays = new Exvs2LmStandin.Replays.ReplayReceiver
             {
                 Info = options.Info,
