@@ -84,7 +84,7 @@ public class LmBootSettingsTests
     {
         var s = new LmBootSettings { TotalConnectionNum = 16 };
         var g = s.Group(0);
-        g.ConnectionNum = 16; g.BattleMode = 0; g.CpuMode = 0; g.TrainingMode = 0; g.FreePlay = 0; g.TimeRental = 0;
+        g.ConnectionNum = 16; g.BattleMode = 0; g.CpuMode = 0; g.TrainingMode = 0; g.FreePlay = 0; g.TimeRental = 1; // time rental is on in the template since 2026-11-24
         Assert.Equal(Boot(null), Boot(s), new PairEq());
     }
 
@@ -103,7 +103,7 @@ public class LmBootSettingsTests
         new object[] { "trainingMode", 0, 52, 2 },
         new object[] { "freePlay", 0, 76, 1 },
         new object[] { "freePlay", 1, 116, 1 },
-        new object[] { "timeRental", 0, 56, 1 },
+        new object[] { "timeRental", 0, 56, 0 },   // template has 1 (on by default); 0 turns it off
         new object[] { "timeRental", 2, 136, 1 },
         new object[] { "battleMode", 2, 124, 5 },
     };
@@ -128,7 +128,20 @@ public class LmBootSettingsTests
     {
         // 2026-11-24: the official LM's testmode_lm.json changed only settingFile[0].group[0].timeRental (0 -> 1).
         Assert.Equal(56, LmBootSettings.Record0In10 + LmBootSettings.OffGroups + LmBootSettings.GroupTimeRental);
-        Assert.Equal(0, I32(Template10, 56));
+        // On by default (2026-11-24): no lmSettings = the template = time rental on, in 10r and the 9r copy.
+        Assert.Equal(1, I32(Template10, 56));
+        Assert.Equal(1, I32(Template9, 260));
+        var (d10, d9) = Boot(null);
+        Assert.Equal(1, I32(d10, 56));
+        Assert.Equal(1, I32(d9, 260));
+        Assert.Null(new StandinConfig().LmSettings);
+        // Explicit 0 (an operator who saved Off) stays off.
+        var off = StandinConfig.FromJson("""{ "lmSettings": { "groups": [ { "timeRental": 0 } ] } }""");
+        Assert.Empty(off.Validate());
+        var (o10, o9) = Boot(off.LmSettings);
+        Assert.Equal(0, I32(o10, 56));
+        Assert.Equal(0, I32(o9, 260));
+        Assert.Equal(new[] { 56, 57, 58, 59 }.Where(i => d10[i] != o10[i]), Diff(d10, o10));
         var c = StandinConfig.FromJson("""{ "lmSettings": { "groups": [ { "timeRental": 1 } ] } }""");
         Assert.Empty(c.Validate());
         Assert.Equal(1, c.LmSettings!.Groups![0]!.TimeRental);

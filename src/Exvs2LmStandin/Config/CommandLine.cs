@@ -121,7 +121,7 @@ public static class CommandLine
           --no-color               plain text screen (no colours, no full-screen menu)
         LM settings sent to cabs at boot (override "lmSettings"; restart + cab reboot; docs/PROTOCOL.md §5):
           --lm-free-play 0|1       group 0 free play
-          --lm-time-rental 0|1     group 0 time rental (CREDIT MODE SELECT)
+          --lm-time-rental 0|1     group 0 time rental (CREDIT MODE SELECT; default 1 = on)
           --lm-battle-mode 0-6     group 0 battle mode (0 = online; keep 0 for online play)
           --lm-cpu-mode 0|1        group 0 CPU mode
           --lm-training-mode 0-2   group 0 training mode

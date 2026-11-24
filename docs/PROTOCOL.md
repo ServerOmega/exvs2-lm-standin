@@ -317,7 +317,7 @@ Record layout (offset inside the record):
 | &nbsp;&nbsp;+4 | `battleMode` | 0 / 0 / 6 (g0) | same | **verified** (rec 4) |
 | &nbsp;&nbsp;+8 | `cpuMode` | 0 / 0 / 1 (g0) | same | **verified** (rec 4) |
 | &nbsp;&nbsp;+12 | `trainingMode` | 0 / 0 / 2 (g0) | same | **verified** (rec 4) |
-| &nbsp;&nbsp;+16 | `timeRental` | 0 | 0 (1 after 2026-11-24) | field verified by a real-LM file diff (§5.2); wire slot inferred (key order) |
+| &nbsp;&nbsp;+16 | `timeRental` | 0 (template now 1, §5.2) | 0 (1 after 2026-11-24) | field verified by a real-LM file diff (§5.2); wire slot inferred (key order) |
 | &nbsp;&nbsp;+20 | `lanBattleTimeLimit` | 0 | 0 | inferred (key order; all 0) |
 | &nbsp;&nbsp;+24 | `eventBattleRule` | 0 | 0 | inferred (key order; all 0) |
 | &nbsp;&nbsp;+28 | `eventStageSelect` | 0 | 0 | inferred (key order; all 0) |
@@ -355,8 +355,12 @@ test menu (about 9:05 AM PT). Read-only copies of the settings files before and 
 
 The wire slot is `group + 16` (10r offset 56 for group 0, 9r offset 260) from the parser's key order; there is
 still no packet capture with a non-zero value there. `lmSettings.groups[0].timeRental` writes it. Check once on
-a cab: run the stand-in with `timeRental` 1, boot one cab, and confirm CREDIT MODE SELECT appears (the cab's
-`testmode_pcb.json` should also keep `group.[0].timeRental` = 1; with the template it goes back to 0).
+a cab: run the stand-in with `timeRental` 0, boot one cab, and confirm the cab's `testmode_pcb.json` goes to
+`group.[0].timeRental` = 0 and CREDIT MODE SELECT disappears; then with the default (1), it comes back.
+
+**Default on (2026-11-24, operator request):** the 10r/9r templates now carry 1 at offsets 56/260, so a stand-in
+with no `lmSettings` offers time rental (in a rental names survive between matches). An explicit
+`"timeRental": 0` still sends 0. This is the only template byte that differs from the 11/17 capture.
 
 Which group a cab uses: the binary notes (lobbies `analysis/matchmaking.md` §7.2) say the cab picks
 one of three entries of the active `settingFile` by schedule (`defaultFile` / `config1` / `config2`);

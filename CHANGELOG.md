@@ -6,7 +6,8 @@
   the cabs offer time rental at CREDIT MODE SELECT. The field was confirmed on 2026-11-24 by diffing the real LM's
   `testmode_lm.json` before/after turning it on (one key changed; the cabs copied it into `testmode_pcb.json`).
   The wire slot (group +16, 10r offset 56) follows the parser's key order; check it once on a cab (PROTOCOL.md §5.2).
-  Unset = the captured bytes (off).
+  **On by default:** the boot templates now carry 1 at 10r offset 56 / 9r offset 260, so unset = on;
+  `"timeRental": 0` (or `--lm-time-rental 0`) turns it off, and a saved 0 stays off.
 - **LM settings sent to cabs are editable (`lmSettings`).** Free play, battle mode, CPU mode,
   training mode and cab counts of the active "GAME PCBs SETTING" can be set in `standin.json`
   (`"lmSettings"`), with `--lm-free-play` / `--lm-battle-mode` / `--lm-cpu-mode` /

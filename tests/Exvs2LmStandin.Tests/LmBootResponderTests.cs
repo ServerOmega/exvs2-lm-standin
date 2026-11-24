@@ -64,13 +64,15 @@ public class LmBootResponderTests
         var (e, unix) = Load();
         var r = NewResponder(unix);
         r.OnControl(Cab(e, 1).Bytes);
-        Assert.Equal(Lm(e, 5).Bytes, Assert.Single(r.OnUlg(Cab(e, 3).Bytes)).Payload); // 10 -> 10r 1136 B
+        // The only intended difference from the 11/17 capture: time rental on by default (2026-11-24), 10r 56 / 9r 260 = 1.
+        static byte[] Rental(byte[] b, int off) { var c = (byte[])b.Clone(); Assert.Equal(0, c[off]); c[off] = 1; return c; }
+        Assert.Equal(Rental(Lm(e, 5).Bytes, 56), Assert.Single(r.OnUlg(Cab(e, 3).Bytes)).Payload); // 10 -> 10r 1136 B
         Assert.Equal(Lm(e, 6).Bytes, Assert.Single(r.OnUlg(Cab(e, 4).Bytes)).Payload); // 16 -> 16r 640 B
         Assert.Equal(Lm(e, 7).Bytes, Assert.Single(r.OnUlg(Cab(e, 5).Bytes)).Payload); // 17 -> 17r
         var nine = r.OnUlg(Cab(e, 6).Bytes).Where(o => !o.ToOthers).ToList();          // 9 -> push 3 + 9r (+ id 3 relayed to others)
         Assert.Equal(2, nine.Count);
         Assert.Equal(Lm(e, 8).Bytes, nine[0].Payload);
-        Assert.Equal(Lm(e, 9).Bytes, nine[1].Payload);
+        Assert.Equal(Rental(Lm(e, 9).Bytes, 260), nine[1].Payload);
         var sw = r.OnUlg(Cab(e, 13).Bytes);                                             // 22 -> 22r, later 15
         Assert.Equal(Lm(e, 12).Bytes, sw[0].Payload);
         Assert.Equal(Lm(e, 13).Bytes[..448], sw[1].Payload[..448]);
