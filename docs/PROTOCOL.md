@@ -317,7 +317,7 @@ Record layout (offset inside the record):
 | &nbsp;&nbsp;+4 | `battleMode` | 0 / 0 / 6 (g0) | same | **verified** (rec 4) |
 | &nbsp;&nbsp;+8 | `cpuMode` | 0 / 0 / 1 (g0) | same | **verified** (rec 4) |
 | &nbsp;&nbsp;+12 | `trainingMode` | 0 / 0 / 2 (g0) | same | **verified** (rec 4) |
-| &nbsp;&nbsp;+16 | `timeRental` | 0 | 0 | inferred (key order; all 0) |
+| &nbsp;&nbsp;+16 | `timeRental` | 0 | 0 (1 after 2026-11-24) | field verified by a real-LM file diff (§5.2); wire slot inferred (key order) |
 | &nbsp;&nbsp;+20 | `lanBattleTimeLimit` | 0 | 0 | inferred (key order; all 0) |
 | &nbsp;&nbsp;+24 | `eventBattleRule` | 0 | 0 | inferred (key order; all 0) |
 | &nbsp;&nbsp;+28 | `eventStageSelect` | 0 | 0 | inferred (key order; all 0) |
@@ -337,7 +337,26 @@ The 9 group keys between `connectionNum` (+0) and `freePlay` (+36) exactly fill 
 the key-list order, and +0/+4/+8/+12/+36 are pinned by distinct captured values, so +16..+32 are
 very likely right, but nothing captured is non-zero there. They stay out of the named settings until
 a capture with non-zero values (for example a real LM with time rental or a LAN time limit set)
-confirms them.
+confirms them, except `timeRental` (§5.2).
+
+### 5.2 Time rental (2026-11-24)
+
+The operator turned on GAME PCBs SETTING > setting file 1 > group 1 > time rental in the official LM's
+test menu (about 9:05 AM PT). Read-only copies of the settings files before and after:
+
+- `29/testmode_lm.json` (LM, written 9:08:57 AM PT) against two older copies (11/12 backup and another cab
+  folder's 11/14 copy): exactly **one** key differs, `.TestModeParam.gameServerPcb.settingFile.[0].group.[0].timeRental`
+  0 -> 1. `coinCostSetting.timeRentalCost` stays 5 (it was already 5); there is no minutes key (30 minutes is
+  fixed in the game).
+- Every cab's own `29/testmode_pcb.json` was rewritten 2 s earlier (9:08:54-55) with the same key 0 -> 1, so the
+  LM pushes this field to the cabs and the cabs store it.
+- On the cab: CREDIT MODE SELECT shows 1 CREDIT / 2 CREDIT / time rental (5 credits, 30 min). In time rental
+  the session lasts the whole rental, so names are not wiped between matches (card-server issue EXV-4).
+
+The wire slot is `group + 16` (10r offset 56 for group 0, 9r offset 260) from the parser's key order; there is
+still no packet capture with a non-zero value there. `lmSettings.groups[0].timeRental` writes it. Check once on
+a cab: run the stand-in with `timeRental` 1, boot one cab, and confirm CREDIT MODE SELECT appears (the cab's
+`testmode_pcb.json` should also keep `group.[0].timeRental` = 1; with the template it goes back to 0).
 
 Which group a cab uses: the binary notes (lobbies `analysis/matchmaking.md` §7.2) say the cab picks
 one of three entries of the active `settingFile` by schedule (`defaultFile` / `config1` / `config2`);
