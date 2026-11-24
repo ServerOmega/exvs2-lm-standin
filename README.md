@@ -242,7 +242,7 @@ stand-in sends the values captured from one real LM unless `lmSettings` changes 
   "totalConnectionNum": 16,          // cabs in the store, 1-16
   "groups": [                        // settingFile[0].group[0..2]; group 0 is the one you normally want
     { "freePlay": 1,                 // 0 = coins, 1 = free play
-      "timeRental": 1,               // 0 = off, 1 = offer time rental (5 credits, 30 min) at CREDIT MODE SELECT
+      "timeRental": 1,               // 1 = offer time rental (5 credits, 30 min) at CREDIT MODE SELECT (default), 0 = off
       "battleMode": 0,               // 0 = online (WAN). 1-6 = in-store/LAN variants: keep 0 for online play
       "cpuMode": 0,                  // 0-1
       "trainingMode": 0,             // 0-2
@@ -266,7 +266,8 @@ In the settings menu press **L** on the Basic page; `template` = the captured va
   yet.** `timeRental` is named since 2026-11-24: the real LM's settings file changed only
   `settingFile[0].group[0].timeRental` (0 -> 1) when time rental was turned on, and the cabs copied it into
   their own `testmode_pcb.json`; its wire slot (+16) still comes from the key order, so check it on a cab
-  once (docs/PROTOCOL.md §5.2). Coin costs (credits per play), event and LAN battle time limit fields are not
+  once (docs/PROTOCOL.md §5.2). **Time rental is on by default** (the template carries 1, as the operator's real
+  LM does since 2026-11-24); set `"timeRental": 0` or `--lm-time-rental 0` to turn it off. A saved 0 stays off. Coin costs (credits per play), event and LAN battle time limit fields are not
   named because their positions are not proven; `"raw": [{ "offset": N, "value": V }]` writes any
   4-byte value inside the settings records (offsets 28-804) for experiments and is logged as
   UNVERIFIED.

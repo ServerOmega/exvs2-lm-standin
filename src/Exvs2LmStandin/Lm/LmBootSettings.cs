@@ -52,7 +52,7 @@ public sealed class LmBootSettings
         ("cpuMode", 0, 1, "CPU battles (seen 0 and 1)"),
         ("trainingMode", 0, 2, "training mode (seen 0 and 2)"),
         ("freePlay", 0, 1, "0 = coins, 1 = free play"),
-        ("timeRental", 0, 1, "0 = off, 1 = time rental offered at CREDIT MODE SELECT (cost: coinCostSetting.timeRentalCost)"),
+        ("timeRental", 0, 1, "0 = off, 1 = time rental offered at CREDIT MODE SELECT (cost: coinCostSetting.timeRentalCost); unset = on (template)"),
     };
 
     [JsonIgnore]
@@ -166,6 +166,7 @@ public sealed class LmGroupSettings
     public int? FreePlay { get; set; }
     /// <summary><c>group[g].timeRental</c> (+16): 1 = the cab offers time rental at CREDIT MODE SELECT. Real-LM file diff
     /// 2026-11-24 (official LM test menu, one change: 0 -> 1); wire slot from the parser's key order (docs/PROTOCOL.md §5).</summary>
+    /// Null = the template value, which is 1 (on) since 2026-11-24; 0 turns it off.
     public int? TimeRental { get; set; }
 
     [JsonIgnore] public bool IsEmpty => ConnectionNum is null && BattleMode is null && CpuMode is null && TrainingMode is null && FreePlay is null && TimeRental is null;
