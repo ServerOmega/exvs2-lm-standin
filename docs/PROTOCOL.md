@@ -420,12 +420,22 @@ tail, `+24` the call's last 8 bytes (the caller matches the answer with these tw
 The real LM only answers a 26 with a non-zero `a` for a cab that made a 24 offer; after the last chunk it checks
 the size and the CRC-64 and then saves.
 
-**Content.** The bytes sent are exactly the *body* of the game's `svd1` save container, so the `.bin` is
+**Content.** The bytes sent are an `svd1` *body* (see the send record below); a `.bin` file is
 `"svd1" | u32 1 | u64 body length | SHA-1(first 16 bytes + body) | body`, and the body is
 `u64 check | u32 zlib length | u16 0x0389 | u16 0x0064 | zlib(JSON)`. The 8-byte check, unknown until now, is a
 CRC-64 of the zlib bytes: reflected, polynomial `0xC96C5795D7870F42` (ECMA-182/XZ), initial value all ones, **no**
 final XOR. The CRC-64 in the 24 offer is the same function over the whole body. Checked on our replay files and
 `replay_list.json` (2026-11-24, all match).
+
+**What the cab sends is a send record, not the bare replay** (found 2026-11-24 on a real cab: every replay passed the
+size/CRC/zlib checks but had no `.data.m_BattleInfo.*`; confirmed in the game's serializer). The record's fields are
+`m_DataType`, `m_Category`, `m_IsNeedUpload`, `m_IsForceUpload` and `m_FileData`, and `m_FileData` is the replay
+struct itself, so its keys read `.data.m_FileData.m_SaveTimeUTC`, `.data.m_FileData.m_BattleInfo....` and so on
+(`m_Category` likely picks the folder: the game knows `replay_store`, `replay_global`, `replay_specific` and
+`replay_tounament`). The official LM saves only the replay, rooted at `.data.`; the stand-in does the same
+(re-encoded, so the `.bin` is not byte-identical to what the cab sent; a body that already is a bare replay is
+still saved unchanged). Everything goes to `replay_store`; the category is logged. A body with neither shape is
+refused, its key names (no values) are logged, and a copy is kept in `RelayOptions.ReplayRejectDir` (at most 20).
 
 **Files.** `YYYYMMDD_hhmmss_xxxxxxxx.bin`, the UTC time from the replay's own `.data.m_SaveTimeUTC` (we bump the
 8-hex counter instead of overwriting). `replay_list.json` (same container) holds `.list.m_FileList.size` and,
