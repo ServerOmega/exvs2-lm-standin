@@ -37,19 +37,23 @@ public sealed class ReplayStoreWriter
 
     public string StoreDir => Path.Combine(GameFolder, RelativeDir);
 
-    /// <summary>Validates and saves one replay body. Throws <see cref="Svd1Exception"/> for a body the game would refuse.</summary>
+    /// <summary>Validates and saves one replay body. Throws <see cref="Svd1Exception"/> for a body the game would refuse.
+    /// [2026-11-24] A cab doesn't send the bare replay: its body is a send record (<c>m_DataType</c>, <c>m_Category</c>,
+    /// <c>m_IsNeedUpload</c>, <c>m_IsForceUpload</c>) with the replay nested under <c>m_FileData</c>
+    /// (<c>.data.m_FileData.m_BattleInfo...</c>). The replay is taken out of it and saved re-rooted at <c>.data.</c>
+    /// like the official LM's files; a body that already is a bare replay is saved unchanged.</summary>
     public ReplaySaveResult Save(byte[] body)
     {
         var json = Svd1.Json(body);
-        Dictionary<string, JsonElement> data;
-        using (var doc = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 16 }))
+        var r = ReplayPayload.Parse(json);
+        if (r is null)
         {
-            if (!doc.RootElement.TryGetProperty("storage", out var st) || st.ValueKind != JsonValueKind.Object) throw new Svd1Exception("replay has no storage");
-            data = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-            foreach (var p in st.EnumerateObject()) if (p.Name.StartsWith(".data.", StringComparison.Ordinal)) data[p.Name[".data.".Length..]] = p.Value.Clone();
+            var dumped = DumpRejected(body);
+            throw new Svd1Exception("this isn't a replay (no battle info; keys: " + ReplayPayload.KeySummary(json) + ")" + (dumped is null ? "" : "; kept a copy as " + dumped));
         }
-        if (!data.ContainsKey("m_BattleInfo.m_StageNetowrkId") && !data.Keys.Any(k => k.StartsWith("m_BattleInfo.", StringComparison.Ordinal)))
-            throw new Svd1Exception("this isn't a replay (no battle info)");
+        var data = r.Data;
+        if (r.Wrapped) body = Svd1.Body(ReplayPayload.SerializeReplay(r.FormatVersion, r.Data));
+        var how = r.Wrapped ? $" (from the cab's send record{r.RecordText})" : "";
 
         var saved = SaveTime(data) ?? Now().ToUniversalTime();
         lock (Gate)
@@ -75,13 +79,37 @@ public sealed class ReplayStoreWriter
             try
             {
                 var listed = AddToList(name, saved, data, out var why);
-                return new ReplaySaveResult(true, name, listed, listed ? $"replay saved as {name} and added to the replay list" : $"replay saved as {name}; replay list not changed ({why})");
+                return new ReplaySaveResult(true, name, listed, listed ? $"replay saved as {name} and added to the replay list{how}" : $"replay saved as {name}{how}; replay list not changed ({why})");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                return new ReplaySaveResult(true, name, false, $"replay saved as {name}; replay list not changed ({ex.Message})");
+                return new ReplaySaveResult(true, name, false, $"replay saved as {name}{how}; replay list not changed ({ex.Message})");
             }
         }
+    }
+
+    /// <summary>[2026-11-24] Where a body that isn't recognised as a replay is kept for a look later (null = not kept).
+    /// At most <see cref="RejectsKept"/> files; after that nothing more is written (nothing is deleted).</summary>
+    public string? RejectDir { get; init; }
+    public int RejectsKept { get; init; } = 20;
+
+    private string? DumpRejected(byte[] body)
+    {
+        if (string.IsNullOrWhiteSpace(RejectDir)) return null;
+        try
+        {
+            lock (Gate)
+            {
+                Directory.CreateDirectory(RejectDir);
+                if (Directory.EnumerateFiles(RejectDir, "replay-*.svdbody").Count() >= RejectsKept) return null;
+                var name = $"replay-{Now().ToUniversalTime():yyyyMMdd_HHmmss_fff}.svdbody";
+                var path = Path.Combine(RejectDir, name);
+                if (File.Exists(path)) return null;
+                WriteAtomic(path, body, overwrite: false);
+                return name;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>m_SaveTimeUTC as [low, high] u32 halves (or a plain number), when it's a sane date.</summary>

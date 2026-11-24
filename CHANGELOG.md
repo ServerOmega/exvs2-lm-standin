@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Fix: replays from real cabs were refused ("no battle info").** A cab sends a send record (`m_DataType`,
+  `m_Category`, `m_IsNeedUpload`, `m_IsForceUpload`) with the replay nested under `m_FileData`; the stand-in looked
+  for `.data.m_BattleInfo.*` only. The replay is now taken out of the record and saved rooted at `.data.` like the
+  official LM's files. Unrecognised bodies log their key names and are kept in `RelayOptions.ReplayRejectDir`
+  (at most 20). (PROTOCOL.md §7)
+
 - **Time rental (`lmSettings.groups[n].timeRental`, `--lm-time-rental 0|1`, settings menu L page).** 1 makes
   the cabs offer time rental at CREDIT MODE SELECT. The field was confirmed on 2026-11-24 by diffing the real LM's
   `testmode_lm.json` before/after turning it on (one key changed; the cabs copied it into `testmode_pcb.json`).
