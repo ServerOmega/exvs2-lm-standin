@@ -234,7 +234,7 @@ foreach (var l in (cfg.LmSettings ?? new LmBootSettings()).Describe()) log.Alway
 if (cfg.LmSettings?.Raw is { Count: > 0 }) log.Warn("lmSettings.raw writes UNVERIFIED bytes into the boot info; cabs may misbehave");
 if (cfg.LmSettings?.Groups is { } lg && lg.Any(g => g?.BattleMode is int m && m != 0))
     log.Warn("lmSettings: battleMode other than 0 selects in-store (LAN) play on the real game; online matching may not start");
-if (lanMatching) log.Warn("lmSettings.lanMatching is on (EXPERIMENTAL): clock mesh between cabs only (not room formation); not yet tested on a real cab");
+if (lanMatching) log.Warn("lmSettings.lanMatching is on (EXPERIMENTAL): no effect yet; the clock mesh between cabs now comes with peerSync");
 else if (cfg.LmSettings?.LanMatching == true) log.Warn("lmSettings.lanMatching needs peerSync on; it is off");
 log.Always($"lm id=0x{responder.LmId:X8} serial={(lmSerial is null ? "placeholder" : "from file (not logged)")}");
 {

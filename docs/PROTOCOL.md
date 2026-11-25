@@ -288,8 +288,23 @@ without a packet. A hub also tells the cabs of other relays on a shared LM when 
 for the cab itself with the 40 B reply, for the LM with its list (120/128 B), and for another cab with that cab's
 last own list (128 B: +0 LM clock | 2, +8 uptime, +12 0, +20 the target, +24 the probe's echo, +36 = +4, the rest
 the cab's). A cab's own list (120/128 B, +8 = +20 = its id, +24 ffffffff x2) goes to every other cab as is, with
-+12 = the LM id. Built in only with `lmSettings.lanMatching` (off by default); otherwise every non-LM probe gets the
-40 B reply and the lists are dropped, as before.
++12 = the LM id. Built in with `lmSettings.peerSync` (since 2026-11-25; before, only with `lanMatching`); with peer
+sync off every non-LM probe gets the 40 B reply and the lists are dropped, as before.
+
+**Why the mesh without it black-screened cabs 2-4 (2026-11-25).** In the pass-through run every cab probes each
+terminal it was told about (itself, the LM, every earlier cab) right after the 9r, and sends ULG 22 only once those
+probes are answered (cab 2: 9r 22:15:07.142, probes .155, replies .174, own list .222, ULG 22 .256). The official LM
+answers the probe for another cab with that cab's list (128 B) or, before that cab has sent one, with 40 B and then
+relays the list when it arrives. The stand-in (peerSync on, lanMatching off at 09:45; c59bbd0's live 9r at 13:15)
+gave 40 B and never relayed any list. Every boot with a multi-cab 9r that day: cabs 2-4 sent no ULG 22, sent ULG 10
+again 5.0 s later, then registered (09:45, 10:05, 13:15, and the 09:47/09:49 test resets); cab 1, alone in its 9r,
+never retried; no boot with the one-cab template retried (10:14-13:36, every seat). The 9r itself matches the official one: the
+official run's cab messages fed to the built-in LM rebuild all 14 9r with identical occupied slots, the official
+order (join order, newcomer last; peer list newcomer, LM, others), no duplicates on re-registration; only the IP
+words (the LM writes the address it sees) and stale template bytes in empty slots and from 832 on differ, as they
+do for cab 1, which boots. The 13:15 run had no ctl-0 mesh and still retried, so (inferred) the cab also takes probe
+targets, or a wait for them, from the 9r slots, not only from the peer list. Not proven on a cab yet: why the retry then registers, and that the black
+screen is this half-registered state.
 
 **Not seen yet:** in-store matching itself (battleMode 1-6: ULG 7, 13, 14, 30). Every capture so far is online
 (battleMode 0); the built-in LM does not answer those calls.

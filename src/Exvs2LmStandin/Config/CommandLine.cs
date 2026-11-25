@@ -141,8 +141,8 @@ public static class CommandLine
           --lm-connection-num N    group 0 cab count, 1-16
           --lm-total-connections N totalConnectionNum, 1-16
           --lm-peer-sync on|off    store terminal sync like the official LM: peer list to every cab, live
-                                   terminal table, cab-left notice (default off; "lmSettings.peerSync"). Off still builds the live terminal table of connected cabs
-          --lan-matching on|off    EXPERIMENTAL in-store (LAN) matching support: clock mesh only, not room formation (default off; "lmSettings.lanMatching").
+                                   terminal table, cab-left notice, clock mesh (default off; "lmSettings.peerSync"). Off sends the one-cab replies
+          --lan-matching on|off    EXPERIMENTAL, reserved for in-store (LAN) matching; no effect yet, the clock mesh comes with peer sync (default off; "lmSettings.lanMatching").
                                    Use with --lm-battle-mode 1-6
         Advanced: --tick-ms N, --no-respond, --session-request-on-hello, --periodic-control
         Command-line options override standin.json.

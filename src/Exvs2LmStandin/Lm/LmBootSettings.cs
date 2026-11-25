@@ -25,15 +25,16 @@ public sealed class LmBootSettings
     public List<LmRawPatch>? Raw { get; set; }
 
     /// <summary>[2026-11-24, GAPS G1/G2/G4] Store terminal mesh like the official LM: the peer list to every cab on each
-    /// join (ctl 13), cab-left notices (ctl 0 +16 0x20e340) and the clock mesh when lanMatching is on. Null/false = off
+    /// join (ctl 13), cab-left notices (ctl 0 +16 0x20e340) and (since 2026-11-25) the clock mesh between cabs, which the
+    /// cabs need once they are told about each other. Null/false = off
     /// (default since 2026-11-25: the mesh caused black screens on some stores). The live terminal table (9r: one slot
     /// per connected cab) is sent only with this on; off sends the one-cab 9r template like da595d9. Sends no bytes of its own into 10r/9r settings.</summary>
     public bool? PeerSync { get; set; }
 
-    /// <summary>[2026-11-24, GAPS G5/M1] In-store (LAN) matching support, EXPERIMENTAL. Null/false = off (exactly the
-    /// old behaviour). On: the clock mesh between cabs (each cab's kind-4 clock list is relayed to the other cabs and
-    /// answers their probes for that cab) only (not room formation). Pair it with
-    /// groups[0].battleMode 1-6. Needs <see cref="PeerSync"/> (the mesh uses the terminal list).</summary>
+    /// <summary>[2026-11-24, GAPS G5/M1] In-store (LAN) matching support, EXPERIMENTAL. Null/false = off. Its only part so
+    /// far, the clock mesh between cabs, moved into <see cref="PeerSync"/> on 2026-11-25 (without it the peer-sync mesh
+    /// left cabs 2-4 unregistered and black), so this changes no reply yet. Kept for in-store room formation later.
+    /// Needs <see cref="PeerSync"/>.</summary>
     public bool? LanMatching { get; set; }
 
     [JsonIgnore] public bool PeerSyncOn => PeerSync == true;

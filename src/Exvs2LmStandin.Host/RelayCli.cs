@@ -55,8 +55,8 @@ static class RelayCli
                                      object from standin.json; docs/PROTOCOL.md §5). Hub LMs use "lmSettings" in --lms-file
               --lm-peer-sync on|off  store terminal sync like the official LM (peer list to every cab, live
                                      terminal table, cab-left notice); default off. Off sends the one-cab replies (da595d9). Overrides the settings file
-              --lan-matching on|off  EXPERIMENTAL in-store (LAN) matching support: clock mesh between cabs
-                                     only (room formation not implemented); default off. Overrides the settings file
+              --lan-matching on|off  EXPERIMENTAL, reserved for in-store (LAN) matching; no effect yet (the clock
+                                     mesh comes with --lm-peer-sync). Default off. Overrides the settings file
               --remote-clock         send clock sync to the hub too (default: answered here)
               --allow-seat-change    let the web UI (through the hub) change this cab's terminal number;
                                      off by default. Only the terminal number, only while the cab is closed,
