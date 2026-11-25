@@ -24,6 +24,10 @@ static class RelayCli
               --relays-file FILE     one "relayId token [lm1,lm2]" per line, instead of one shared --token-file
                                      (the optional list limits which LMs that relay may list and join)
               --max-relays N         default 64
+              --max-pending N        sign-ins in progress at once, all addresses (default 128)
+              --max-pending-per-ip N sign-ins in progress at once from one address (default 8)
+              --connects-per-ip N    new connections per address per minute (default 60; 0 = no limit)
+              --log-full-ips         log whole remote addresses (default: public ones masked to a.b.x.x)
               --seat-state-file FILE who sits where, kept across hub restarts so playing cabs get their seats
                                      back first (default hub-seats.json in the working folder; "none" = off)
               --lm-serial-file FILE  LM serial to send (never logged)
@@ -286,6 +290,10 @@ static class RelayCli
             AllowedLmsFor = allowedLms,
             Catalog = catalog,
             MaxRelays = IntOpt(a, "--max-relays", 64, 1, 4096),
+            MaxPendingHandshakes = IntOpt(a, "--max-pending", 128, 1, 4096),
+            MaxPendingPerIp = IntOpt(a, "--max-pending-per-ip", 8, 1, 1024),
+            ConnectsPerIpPerMinute = IntOpt(a, "--connects-per-ip", 60, 0, 100_000),
+            LogFullAddresses = a.Contains("--log-full-ips"),
             InjectRttMs = IntOpt(a, "--inject-rtt-ms", 0, 0, 5000),
             InjectJitterMs = IntOpt(a, "--inject-jitter-ms", 0, 0, 5000),
             Serial = serial,

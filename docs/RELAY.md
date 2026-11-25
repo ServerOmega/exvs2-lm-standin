@@ -243,13 +243,14 @@ A 0.3.1 relay sends `Join` right after the handshake and waits for `JoinResult` 
 
 | Threat | Mitigation |
 |---|---|
-| Stranger connects to the hub | Mutual HMAC challenge-response with a per-relay token; unknown id and wrong token look the same; 10 s handshake timeout; max relays (64) and cabs per relay (16) |
+| Stranger connects to the hub | Mutual HMAC challenge-response with a per-relay token; unknown id and wrong token look the same; 5 s handshake timeout (was 10 s); max relays (64, sign-ins in progress count too) and cabs per relay (16) |
 | Token theft from the wire | The token is never sent; nonces make each proof single-use |
 | Eavesdropping (card chip ids are in ULG 11) | AES-256-GCM on every frame after the handshake |
 | Tampering, replay, reordering | GCM tag + strict frame counter; any failure ends the connection |
 | Fake hub (DNS hijack) | The hub must prove the token too, or the relay refuses it |
 | Token in logs or reports | Never printed or logged (tested); `relay-token` writes a 600-mode file and prints only the path; `EXVS2_RELAY_TOKEN` also accepted |
-| Hub on the open internet | Plain TCP port: put it behind a firewall rule for known relay IPs if possible. No rate limit on failed handshakes yet. |
+| Hub on the open internet | Plain TCP port: put it behind a firewall rule for known relay IPs if possible. Since 2026-11-24: frames before the handshake is done are at most 8 KiB (was 1 MiB), bigger frames are read in 64 KiB pieces as the bytes arrive, at most 128 sign-ins in progress (`--max-pending`) and 8 per address (`--max-pending-per-ip`), 60 new connections per address per minute (`--connects-per-ip`; loopback is not limited) |
+| Player addresses in the hub log | Public addresses are logged masked (`203.0.x.x`, IPv6 first 48 bits); LAN and loopback stay whole. `--log-full-ips` logs them whole |
 | Malicious relay | Can only affect its own "store": messages are bounded (256 KB) and keyed per relay. On a *shared* LM it can send card/state updates to the other homes' cabs (that is what sharing means), so only share an LM between people you trust |
 | Guessing private LM names or codes | Unknown LM, not-allowed private LM and wrong code all get the same answer; codes are compared in constant time (SHA-256), never logged or listed; the relay reads its code from a file and never prints it |
 | A token used for the wrong LM | `--relays-file` lines can list the LMs each token may list and join |

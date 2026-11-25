@@ -18,7 +18,19 @@ public sealed class HubOptions
     public LmCatalog Catalog { get; init; } = LmCatalog.Single();
     public int MaxRelays { get; init; } = 64;
     public int MaxCabsPerRelay { get; init; } = 16;
-    public int AuthTimeoutMs { get; init; } = 10_000;
+    /// <summary>[2026-11-24 security audit H2] Was 10 s. A real handshake is two round trips plus a signature check.</summary>
+    public int AuthTimeoutMs { get; init; } = 5_000;
+    /// <summary>[2026-11-24 security audit H2] Handshakes in progress at once (all addresses). Extra connections are closed
+    /// before anything is read from them.</summary>
+    public int MaxPendingHandshakes { get; init; } = 128;
+    /// <summary>[2026-11-24 security audit H2] Handshakes in progress at once from one address.</summary>
+    public int MaxPendingPerIp { get; init; } = 8;
+    /// <summary>[2026-11-24 security audit H2] New connections per address per minute (token and card sign-in alike; loopback
+    /// is not limited). 0 = no limit.</summary>
+    public int ConnectsPerIpPerMinute { get; init; } = 60;
+    /// <summary>[2026-11-24 security audit L3] Log full remote addresses. Off: public IPv4 shows as a.b.x.x and IPv6 as
+    /// its first 48 bits; private and loopback addresses stay whole (they identify a LAN machine, not a person).</summary>
+    public bool LogFullAddresses { get; init; }
     /// <summary>A relay that drops (crash, network blip, tunnel stall) keeps its cabs' seats this long,
     /// so the same relay coming back gets them again and nobody else takes them meanwhile.</summary>
     public int SeatHoldMs { get; init; } = RelayDefaults.SeatHoldMs;
@@ -80,12 +92,16 @@ public sealed class HubServer : IAsyncDisposable
     private int _nextId;
     private Task? _accept;
     private readonly KeyedRateLimiter? _cardShakes;
+    private readonly KeyedRateLimiter? _connects;
+    private readonly ConcurrentDictionary<string, int> _pendingByIp = new();
+    private int _pending;
 
     public HubServer(HubOptions options)
     {
         _o = options;
         _listener = new TcpListener(options.Listen);
         _lms = options.Catalog.Lms.ToDictionary(l => l.Id, l => new LmRuntime(l));
+        if (options.ConnectsPerIpPerMinute > 0) _connects = new KeyedRateLimiter(options.ConnectsPerIpPerMinute, Math.Max(1, options.ConnectsPerIpPerMinute / 2));
         if (options.Card is { } card) _cardShakes = new KeyedRateLimiter(Math.Max(1, card.HandshakesPerIpPerMinute), Math.Max(1, card.HandshakesPerIpPerMinute / 2));
     }
 
@@ -250,16 +266,73 @@ public sealed class HubServer : IAsyncDisposable
         }
     }
 
+    private void ReleasePending(string ipKey)
+    {
+        Interlocked.Decrement(ref _pending);
+        while (_pendingByIp.TryGetValue(ipKey, out var v))
+        {
+            if (v <= 1 ? _pendingByIp.TryRemove(new KeyValuePair<string, int>(ipKey, v)) : _pendingByIp.TryUpdate(ipKey, v - 1, v)) break;
+        }
+    }
+
+    /// <summary>[2026-11-24 security audit] Handshakes in progress now (test aid).</summary>
+    public int PendingHandshakes => Volatile.Read(ref _pending);
+
+    /// <summary>[2026-11-24 security audit L3] An address for the log: see <see cref="HubOptions.LogFullAddresses"/>.</summary>
+    public static string MaskAddress(EndPoint? ep, bool full = false)
+    {
+        if (ep is not IPEndPoint ip) return ep?.ToString() ?? "?";
+        var a = ip.Address.IsIPv4MappedToIPv6 ? ip.Address.MapToIPv4() : ip.Address;
+        if (full || IsLocal(a)) return new IPEndPoint(a, ip.Port).ToString();
+        if (a.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var b = a.GetAddressBytes();
+            return $"{b[0]}.{b[1]}.x.x";
+        }
+        var w = a.GetAddressBytes();
+        return $"{(w[0] << 8) | w[1]:x}:{(w[2] << 8) | w[3]:x}:{(w[4] << 8) | w[5]:x}:x";
+    }
+
+    private static bool IsLocal(IPAddress a)
+    {
+        if (IPAddress.IsLoopback(a)) return true;
+        if (a.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var b = a.GetAddressBytes();
+            return b[0] == 10 || (b[0] == 172 && (b[1] & 0xF0) == 16) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254);
+        }
+        return a.IsIPv6LinkLocal || a.IsIPv6UniqueLocal || a.IsIPv6SiteLocal;
+    }
+
     private async Task HandleAsync(TcpClient tcp)
     {
-        var remote = tcp.Client.RemoteEndPoint?.ToString() ?? "?";
+        var remote = MaskAddress(tcp.Client.RemoteEndPoint, _o.LogFullAddresses);
         tcp.NoDelay = true;
-        if (_relays.Count >= _o.MaxRelays) { _o.Info($"relay refused from {remote}: hub full ({_o.MaxRelays})"); tcp.Dispose(); return; }
-        TunnelConnection conn;
-        using (var auth = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token))
+        var ip0 = (tcp.Client.RemoteEndPoint as IPEndPoint)?.Address is { } a0 ? (a0.IsIPv4MappedToIPv6 ? a0.MapToIPv4() : a0) : null;
+        var ipKey = ip0?.ToString() ?? "?";
+        // [2026-11-24 security audit H2] limits before a single byte is read: rate per address, handshakes in progress
+        // (per address and overall), and pending handshakes count toward MaxRelays
+        if (ip0 is not null && !IPAddress.IsLoopback(ip0) && _connects is not null && !_connects.Take(ipKey))
+        { _o.Debug($"relay refused from {remote}: too many connections from that address"); tcp.Dispose(); return; }
+        if (Interlocked.Increment(ref _pending) > _o.MaxPendingHandshakes || _relays.Count + Volatile.Read(ref _pending) - 1 >= _o.MaxRelays)
         {
+            Interlocked.Decrement(ref _pending);
+            _o.Info($"relay refused from {remote}: hub full ({_o.MaxRelays} relays, {_o.MaxPendingHandshakes} sign-ins in progress)");
+            tcp.Dispose();
+            return;
+        }
+        if (_pendingByIp.AddOrUpdate(ipKey, 1, (_, v) => v + 1) > _o.MaxPendingPerIp)
+        {
+            ReleasePending(ipKey);
+            _o.Debug($"relay refused from {remote}: too many sign-ins in progress from that address");
+            tcp.Dispose();
+            return;
+        }
+        TunnelConnection conn;
+        try
+        {
+            using var auth = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
             auth.CancelAfter(_o.AuthTimeoutMs);
-            var ip0 = (tcp.Client.RemoteEndPoint as IPEndPoint)?.Address is { } a0 ? (a0.IsIPv4MappedToIPv6 ? a0.MapToIPv4() : a0) : null;
             try { conn = await TunnelConnection.AcceptAsServerAsync(tcp.GetStream(), id => id == ControlId ? _o.ControlToken : _o.TokenFor(id), auth.Token, CardSide(ip0)); }
             catch (Exception ex)
             {
@@ -268,6 +341,7 @@ public sealed class HubServer : IAsyncDisposable
                 return;
             }
         }
+        finally { ReleasePending(ipKey); }
 
         var id = Interlocked.Increment(ref _nextId);
         var name = TunnelConnection.Safe(conn.RelayId);
