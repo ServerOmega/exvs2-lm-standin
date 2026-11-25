@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **One LM per cab (`RelayOptions.AnnounceToAllowedCabsOnly`, default off).** With `AllowedCabs` set, the periodic LM
+  announce goes straight to those cabs on the same ports instead of to the broadcast address, so several stand-in LMs on
+  one PC or LAN can each serve one cab without a cab ever hearing a second LM (error 21-11). Discovery replies were
+  already direct. Also `RelayOptions.Serial` (null = the blank serial as before). Tested with four LMs on one host:
+  discovery, connect, boot, ULG 22, card insert, time-rental boot settings and four replays saved at once into one
+  shared replay folder.
 - **Fix (EXV-22): names blank on the next time-rental match with the built-in LM.** The cab state (ULG 8) answers now
   follow the official LM, recorded through the pass-through on 2026-11-24 (4 cabs, time rental, names kept): in-match
   state 8 is spread to every cab as state 6 (was 11), state 5 after results as 10 with +36/+40 cleared (was echoed
