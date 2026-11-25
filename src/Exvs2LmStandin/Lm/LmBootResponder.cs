@@ -466,6 +466,11 @@ public sealed class LmBootResponder
             U32(r, 20, target);
             echo.CopyTo(r.AsSpan(24));
             r.AsSpan(4, 4).CopyTo(r.AsSpan(36));
+            // [2026-11-25] The entries (+40: index u32, value u32) go out with the value's second byte = 1, as the
+            // official LM always answers. A cab sometimes sends its own list with 2 there (cab 1 at first boot, cab 3
+            // later in the pass-through); the official LM relays that list as is but never answers a probe with it.
+            // Answered with 2, the joining cab left the earlier cabs out of its in-store team list.
+            for (var o = 44; o + 4 <= r.Length; o += 8) r[o + 1] = 0x01;
             return new[] { new LmOutbound(4, r, $"clock-reply {r.Length} (peer list)") };
         }
         if (target == LmId)

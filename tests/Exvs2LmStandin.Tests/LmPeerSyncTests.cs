@@ -381,6 +381,82 @@ public class LmPeerSyncTests
         }
     }
 
+    // ---------- [2026-11-25] in-store team list: each cab only saw the cabs that joined after it ----------
+    // Pass-through 2026-11-24: a cab's own list sometimes carries 2 in each entry value's second byte (cab 1 at 22:14:59,
+    // cab 3 at 22:19:50 and 22:25:11). The official LM relays that list to the others as is, but every probe answer it
+    // gives for that cab has 1 there (22:15:07/14/23, 22:19:57, 22:25:11). The stand-in answered with the 2 copy, so
+    // a joining cab never listed the earlier cabs, while the earlier cabs (relay path) did list it.
+
+    static byte[] OwnListMarked(uint cab, int length, byte mark)
+    {
+        var p = new byte[length];
+        W(p, 0, 2); W(p, 8, cab); W(p, 20, cab); W(p, 24, 0xFFFFFFFF); W(p, 28, 0xFFFFFFFF);
+        W(p, 32, (uint)((length - 40) / 8)); W(p, 36, 0x123);
+        var o = 40;
+        foreach (var (i, v) in new (uint, byte)[] { (0, 0), (4, 0x11), (5, 0x22), (6, 0x33), (7, 0x44), (8, 0x55), (9, 0x66),
+                     (0x10, 10), (0x11, 0), (0x12, 0), (0x13, 1) })
+        {
+            if (o + 8 > length) break;
+            W(p, o, i); W(p, o + 4, v | ((uint)mark << 8)); o += 8;
+        }
+        return p;
+    }
+
+    [Theory]
+    [InlineData(128)]
+    [InlineData(120)]
+    public void Peer_sync_on_probe_answer_for_an_earlier_cab_has_every_entry_marked_1(int length)
+    {
+        var on = new LmBootSettings { PeerSync = true };
+        var hub = LmApplication.NewTerminalsFor(on);
+        var a = App(on, hub); var b = App(on, hub); var c = App(on, hub);
+        Boot(a, A, 0);
+        var listA = OwnListMarked(A, length, 2);
+        var relay = Assert.Single(a.Handle(4, listA, out _, out _));
+        Assert.Equal(listA[16..], relay.Payload[16..]); // relayed as is (2 kept), +12 = LM id
+
+        foreach (var (app, id, idx) in new[] { (b, B, 1u), (c, C, 2u) })
+        {
+            Boot(app, id, idx);
+            var r = Assert.Single(app.Handle(4, Probe(A), out _, out _)).Payload;
+            Assert.Equal(length, r.Length);
+            Assert.Equal(A, U(r, 20));
+            for (var o = 40; o + 8 <= length; o += 8)
+            {
+                Assert.Equal(U(listA, o), U(r, o));                         // index unchanged
+                Assert.Equal(listA[o + 4], r[o + 4]);                       // value byte unchanged
+                Assert.Equal(1, r[o + 5]);                                  // marked 1 like the official LM
+                Assert.Equal(listA[(o + 6)..(o + 8)], r[(o + 6)..(o + 8)]);
+            }
+        }
+        Assert.Equal(2, hub!.ClockListOf(A)![45]); // the kept copy is the cab's own; only the answer is marked
+    }
+
+    [Fact]
+    public void Peer_sync_on_four_cabs_one_at_a_time_each_newcomer_gets_every_earlier_cab_marked_1()
+    {
+        // The live order (Client, LM, cabs 1-4 one by one), every cab sending its list with 2: each newcomer probes
+        // the earlier cabs and must get all of them with 1, the earlier cabs get its list relayed as is.
+        var on = new LmBootSettings { PeerSync = true };
+        var hub = LmApplication.NewTerminalsFor(on);
+        var ids = new[] { A, B, C, D };
+        var apps = ids.Select(_ => App(on, hub)).ToArray();
+        for (var k = 0; k < 4; k++)
+        {
+            Boot(apps[k], ids[k], (uint)k);
+            for (var e = 0; e < k; e++)
+            {
+                var r = Assert.Single(apps[k].Handle(4, Probe(ids[e]), out _, out _)).Payload;
+                Assert.Equal(128, r.Length);
+                Assert.Equal(ids[e], U(r, 20));
+                for (var o = 44; o < 128; o += 8) Assert.Equal(1, r[o + 1]);
+            }
+            var relay = Assert.Single(apps[k].Handle(4, OwnListMarked(ids[k], 128, 2), out _, out _));
+            Assert.True(relay.ToOthers);
+            Assert.Equal(2, relay.Payload[45]);
+        }
+    }
+
     [Fact]
     public void Invalid_clock_lists_are_not_forwarded_or_cached()
     {
