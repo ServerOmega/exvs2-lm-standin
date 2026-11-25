@@ -176,7 +176,8 @@ public sealed class RelayNode : IAsyncDisposable
     {
         if (!string.IsNullOrWhiteSpace(options.TrafficLogDir)) _journal = new LmTrafficJournal(options.TrafficLogDir!);
         _o = options;
-        _localTerminals = LmApplication.NewTerminalsFor(options.LmSettings);
+        // Always track local cabs so a joining cab can be sent id 3 for the ones already here, even if peerSync is off.
+        _localTerminals = LmApplication.NewTrackingHub();
         _discovery = new DiscoveryService(options.LanIp, options.DiscoveryPort, 48000, options.Group) { AllowedCabs = options.AllowedCabs };
         _seats = new Exvs2LmStandin.Session.SeatGuard(options.SeatConflict);
         SeatChanger = new Exvs2LmStandin.Seat.SeatChanger(options.SeatChange,
@@ -586,10 +587,12 @@ public sealed class RelayNode : IAsyncDisposable
         toHub.RemoveAll(t => t.Type == TunnelType.App && t.Key == cab.Key);
     }
 
-    private LmApplication NewLocalApp() => new(_o.LanIp, 48000, bootSettings: _o.LmSettings, terminals: _localTerminals);
+    private LmApplication NewLocalApp() => new(_o.LanIp, 48000,
+        // Null settings would otherwise turn the mesh on just because a tracking hub is attached (test convention).
+        bootSettings: _o.LmSettings ?? new LmBootSettings { PeerSync = false }, terminals: _localTerminals);
 
     /// <summary>[2026-11-24] The local cabs' terminal list for the built-in LM (peer sync; null = off).</summary>
-    private LmTerminalHub? _localTerminals;
+    private readonly LmTerminalHub _localTerminals;
 
     /// <summary>Built-in LM answer for one message (call under _lock). Delayed replies are sent later.</summary>
     private List<byte[]> AnswerLocally(RelayCab cab, byte kind, byte[] payload)
@@ -659,7 +662,7 @@ public sealed class RelayNode : IAsyncDisposable
     private void NotifyLinkLost(RelayCab cab, List<TunnelMessage> toHub)
     {
         // [2026-11-25 fix] Mesh only (peerSync on): with it off there is no shared list and no cab-left notice.
-        if (_localTerminals is null || !LmBootSettings.PeerSyncFor(_o.LmSettings)) return;
+        if (!LmBootSettings.PeerSyncFor(_o.LmSettings)) return;
         var lost = cab.Local.LinkLost(); // the local list, when the built-in LM had it
         var id = cab.Local.CabId != 0 ? cab.Local.CabId : cab.TerminalId;
         if (cab.ExitSaid || id == 0) return;

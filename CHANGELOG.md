@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Fix: later cabs still listed nobody on the in-store team list when peerSync was off (2026-11-25, 15:13 PT).**
+  ULG 9 already relayed id 3 for the new cab to the cabs already running, but the newcomer was never told about
+  those earlier cabs. With `bootSettings` missing (data copy or Saving the LM settings form can drop `peerSync`),
+  the mesh was off: one-cab 9r, requester-only peer list, no probe answers. The stand-in now always tracks listed
+  cabs and, on ULG 9, also sends the newcomer id 3 for every cab already listed, in join order. The live 9r,
+  ctl 13 peer list and clock mesh still require `peerSync` (the always-on 9r black-screened cabs 2-4).
+
 - **Fix: black screens on cabs 2-4 with peerSync off (2026-11-25).** The live 9r terminal table is sent only with
   `lmSettings.peerSync` on again. Off sends the one-cab 9r template, requester-only peer list and no cab-left notice,
   byte for byte as da595d9: the always-on live 9r below left cabs 2-4 black at boot (13:15 PT). The free-play /

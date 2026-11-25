@@ -20,18 +20,23 @@ public sealed class LmApplication
 
     /// <param name="lmAddress">The LM address the cab sees: the relay's LAN IP, never the hub's.</param>
     /// <param name="bootSettings">Operator settings sent in the boot info (null = the captured template).</param>
-    /// <param name="terminals">[2026-11-24] The terminal list shared by the cabs that hear each other (live 9r always;
-    /// only with peerSync on). Null = off (the one-cab replies). Pass <see cref="NewTerminalsFor"/>'s result.</param>
+    /// <param name="terminals">[2026-11-24] The terminal list shared by the cabs that hear each other. The live 9r, ctl 13
+    /// peer list and clock mesh still require peerSync on; the list itself is also used with peerSync off so a joining
+    /// cab can be sent id 3 for the cabs already here. Pass <see cref="NewTrackingHub"/> from the host (always), or
+    /// <see cref="NewTerminalsFor"/> when a test only wants a hub with the mesh on.</param>
     public LmApplication(IPAddress lmAddress, ushort lmSessionPort = 48000, string? serial = null, Func<DateTimeOffset>? now = null, LmBootSettings? bootSettings = null, LmTerminalHub? terminals = null)
         => _responder = new LmBootResponder(lmAddress, lmSessionPort, serial, now)
         {
             BootSettings = bootSettings is { IsEmpty: false } ? bootSettings : null,
-            // [2026-11-25 fix] The list only with the mesh on; off = the da595d9 one-cab replies (Terminals null).
-            // Tests that pass a hub and no settings want the mesh. Hosts always pass settings, so default stays off.
-            Terminals = (bootSettings is null ? terminals is not null : LmBootSettings.PeerSyncFor(bootSettings)) ? terminals : null,
+            // Attach a passed hub even when the mesh is off (id 3 snapshots). Tests that pass a hub and no settings
+            // still get the mesh. Hosts pass settings, so default stays off.
+            Terminals = terminals,
             PeerSync = bootSettings is null ? terminals is not null : LmBootSettings.PeerSyncFor(bootSettings),
             LanMatching = terminals is not null && LmBootSettings.LanMatchingFor(bootSettings),
         };
+
+    /// <summary>A shared terminal list used even when the peer-sync mesh is off (id 3 snapshots for a joining cab).</summary>
+    public static LmTerminalHub NewTrackingHub() => new();
 
     /// <summary>A new shared terminal list when <paramref name="s"/> has the peer-sync mesh on, else null (the one-cab replies).</summary>
     public static LmTerminalHub? NewTerminalsFor(LmBootSettings? s) => LmTerminalHub.For(s);

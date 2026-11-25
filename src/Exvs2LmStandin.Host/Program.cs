@@ -220,13 +220,13 @@ var handler = new MinimalUlgHandler();
 string? lmSerial = null;
 if (serialFile is not null && File.Exists(serialFile)) lmSerial = File.ReadAllText(serialFile).Trim();
 var responder = new LmBootResponder(listen, sessionPort, lmSerial) { BootSettings = cfg.LmSettings is { IsEmpty: false } bs ? bs : null };
-// [2026-11-24] Peer sync (lmSettings.peerSync, default off since 2026-11-25): one responder per cab sharing the store's
-// terminal list, like the official LM (GAPS G1/G2/G4). Off: the one shared responder and the one-cab replies, exactly
-// as da595d9 (the live multi-cab 9r black-screened cabs 2-4 even with the mesh off; 2026-11-25 13:15 PT).
-var peerTerminals = LmTerminalHub.For(cfg.LmSettings);
-var mesh = peerTerminals is not null;
+// [2026-11-24] Peer sync (lmSettings.peerSync, default off since 2026-11-25): live 9r, ctl 13 peer list, clock mesh.
+// A tracking list is always shared so a joining cab can be sent id 3 for the cabs already here even when the mesh
+// is off (live 2026-11-25 15:13 PT: only later cabs showed up on the in-store team list). One responder per cab.
+var peerTerminals = new LmTerminalHub();
+var mesh = LmBootSettings.PeerSyncFor(cfg.LmSettings);
 var lanMatching = mesh && LmBootSettings.LanMatchingFor(cfg.LmSettings);
-LmBootResponder ResponderFor(LinkState l) => peerTerminals is null ? responder : l.Responder ??= new LmBootResponder(listen, sessionPort, lmSerial)
+LmBootResponder ResponderFor(LinkState l) => l.Responder ??= new LmBootResponder(listen, sessionPort, lmSerial)
 {
     BootSettings = responder.BootSettings, Notice15DelayMs = responder.Notice15DelayMs, Terminals = peerTerminals, PeerSync = mesh, LanMatching = lanMatching,
 };

@@ -310,10 +310,15 @@ public class LmPeerSyncTests
         Assert.Equal(new[] { B, b.LmId, A }, PeerIds(ctl.Where(o => !o.ToOthers)));
         Assert.Equal(new[] { B, b.LmId, A }, PeerIds(ctl.Where(o => o.ToOthers)));
 
-        // ULG 9: push 3 for the newcomer (to it and the others), then the 9r: join order, newcomer last, no duplicates.
+        // ULG 9: push 3 for the newcomer (to it and the others), then id 3 for each earlier cab (to the newcomer), then the 9r.
         var reg = b.Handle(2, Terminal9(B, 1), out _, out _);
-        Assert.Equal(new[] { 3, 3, 9 }, reg.Select(o => (int)Id(o.Payload)).ToArray());
+        Assert.Equal(new[] { 3, 3, 3, 9 }, reg.Select(o => (int)Id(o.Payload)).ToArray());
         Assert.Equal(B, U(reg[0].Payload, 24));
+        Assert.False(reg[0].ToOthers);
+        Assert.True(reg[1].ToOthers);
+        Assert.Equal(B, U(reg[1].Payload, 12));
+        Assert.False(reg[2].ToOthers);
+        Assert.Equal(A, U(reg[2].Payload, 12));
         Assert.Equal(new[] { A, B }, Table9Ids(reg.Single(o => Id(o.Payload) == 9).Payload));
 
         // The probes it sends next: itself 40 B, the LM 128 B, cab A = A's own list with the probe's echo.
@@ -457,6 +462,67 @@ public class LmPeerSyncTests
         }
     }
 
+    // ---------- [2026-11-25] in-store team list: a joining cab was never told about the earlier ones ----------
+    // Live 15:13 PT (3e8fac1 Client, bootSettings null so peerSync off): each ULG 9 still relayed id 3 for the new
+    // cab to the others, so cab 1 listed 2-4, cab 2 listed 3-4, cab 3 listed 4 and cab 4 listed nobody. The official
+    // LM also only relays id 3 for the newcomer, but it also gives the newcomer a full 9r and probe answers (peerSync).
+    // With peerSync off the 9r stays the one-cab template; the stand-in now also sends the newcomer id 3 for every
+    // cab already listed, in join order.
+
+    static IReadOnlyList<LmOutbound> Register(LmBootResponder r, uint id, uint index)
+    {
+        r.OnControl(Ctl(2, id));
+        r.OnControl(Ctl(13, id));
+        return r.OnUlg(Terminal9(id, index));
+    }
+
+    static uint[] Id3Self(IEnumerable<LmOutbound> outs) =>
+        outs.Where(o => o.Kind == 2 && Id(o.Payload) == 3 && !o.ToOthers).Select(o => U(o.Payload, 12)).ToArray();
+
+    [Fact]
+    public void Peer_sync_off_ulg9_still_tells_the_newcomer_about_every_earlier_cab()
+    {
+        var hub = new LmTerminalHub();
+        LmBootResponder R() => new(LmIp, now: () => Now) { Terminals = hub, PeerSync = false };
+        var ids = new[] { A, B, C, D };
+        var apps = ids.Select(_ => R()).ToArray();
+        for (var k = 0; k < 4; k++)
+        {
+            var outs = Register(apps[k], ids[k], (uint)k);
+            Assert.Contains(outs, o => o.ToOthers && o.Kind == 2 && Id(o.Payload) == 3 && U(o.Payload, 12) == ids[k]);
+            // itself is pushed first, then earlier cabs in join order.
+            var self = Id3Self(outs);
+            Assert.Equal(ids[k], self[0]);
+            Assert.Equal(ids.Take(k).ToArray(), self.Skip(1).ToArray());
+            for (var e = 0; e < k; e++)
+            {
+                var p = outs.Single(o => o.Kind == 2 && Id(o.Payload) == 3 && !o.ToOthers && U(o.Payload, 12) == ids[e]).Payload;
+                Assert.Equal((uint)e, U(p, 28)); // index
+            }
+            var table = outs.Single(o => o.Kind == 2 && Id(o.Payload) == 9).Payload;
+            Assert.Equal(Template9(ids[k], (uint)k), table);
+        }
+    }
+
+    [Fact]
+    public void Host_default_settings_keep_the_mesh_off_but_still_track_cabs_for_id3()
+    {
+        // Client local mode with bootSettings null: must not turn the mesh on just because a tracking hub is attached.
+        var hub = LmApplication.NewTrackingHub();
+        var boot = new LmBootSettings { PeerSync = false };
+        var a = App(boot, hub); var b = App(boot, hub);
+        a.Handle(0, Ctl(2, A), out _, out _);
+        a.Handle(0, Ctl(13, A), out _, out _);
+        a.Handle(2, Terminal9(A, 0), out _, out _);
+        b.Handle(0, Ctl(2, B), out _, out _);
+        var ctl = b.Handle(0, Ctl(13, B), out _, out _);
+        Assert.Equal(new[] { B, b.LmId }, PeerIds(ctl)); // requester-only list; mesh off
+        var reg = b.Handle(2, Terminal9(B, 1), out _, out _);
+        Assert.Equal(new[] { B, A }, Id3Self(reg));
+        var table = reg.Single(o => Id(o.Payload) == 9).Payload;
+        Assert.Equal(Template9(B, 1), table);
+    }
+
     [Fact]
     public void Invalid_clock_lists_are_not_forwarded_or_cached()
     {
@@ -584,7 +650,8 @@ public class LmPeerSyncTests
     [Fact]
     public void Off_even_with_a_list_attached_four_cabs_each_get_the_one_cab_template_and_no_cab_left_notice()
     {
-        // Defence in depth: a hub passed in with peerSync false must not change any reply.
+        // Defence in depth: a hub passed in with peerSync false still tracks cabs (for id 3 snapshots),
+        // but the 9r, ctl 13 and leave notices stay the one-cab replies.
         var hub = new LmTerminalHub();
         LmBootResponder R() => new(LmIp, now: () => Now) { Terminals = hub, PeerSync = false };
         var order = new (LmBootResponder R, uint Id, uint Index)[] { (R(), A, 0), (R(), D, 3), (R(), B, 1), (R(), C, 2) };
@@ -594,7 +661,7 @@ public class LmPeerSyncTests
             var t = r.OnUlg(Terminal9(id, index)).Single(o => Id(o.Payload) == 9).Payload;
             Assert.Equal(Template9(id, index), t);
         }
-        Assert.Empty(hub.Ids());
+        Assert.Equal(new[] { A, D, B, C }, hub.Ids());
         Assert.All(order, x => Assert.Null(x.R.LinkLost()));
         var exit = order[0].R.OnControl(Ctl(3, A, idAt: 24));
         Assert.All(exit, o => Assert.False(o.ToOthers));
