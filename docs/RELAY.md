@@ -202,11 +202,11 @@ After that hold, `CabDown` is sent and another cab may take the seat. This is se
 120 s link idle timeout; with peer sync it tells the other cabs the terminal left after **20 s** of silence.
 
 **Terminal presence (2026-11-24, GAPS G1/G2/G4; 2026-11-25 default off).** `lmSettings.peerSync` defaults to off, for
-each hub LM and for the relay's local fallback. Even with it off, 9r lists every connected terminal (card/name/class
-from the last ULG 11/12, in memory only) and a join tells already-connected cabs about the new one (AddTarget), so
-cabs leaving test in the same second still see each other. The official-LM mesh is opt-in (`"peerSync": true`): every
-join (ctl 13) also sends the peer list to all cabs, and Exit & Save or a dropped link sends the cab-left notice
-(ctl 0 +16 0x20e340) to the others. That mesh caused black screens, so leave it off unless you are testing it. When
+each hub LM and for the relay's local fallback. Off sends exactly the da595d9 replies: the one-cab 9r template, the
+requester-only peer list and no cab-left notice (a live 9r with the mesh off black-screened cabs 2-4 on 2026-11-25
+13:15 PT, so it was removed again). The official-LM mesh is opt-in (`"peerSync": true`): 9r lists every connected
+terminal (card/name/class from the last ULG 11/12, in memory only), every join (ctl 13) also sends the peer list to
+all cabs, and Exit & Save or a dropped link sends the cab-left notice (ctl 0 +16 0x20e340) to the others. That mesh caused black screens, so leave it off unless you are testing it. When
 it is on, the relay sends the notice to its local cabs **at its idle drop** (15 s), not 60 s later when the seat hold
 ends. It also sends a silent Resync ctl 3 to the hub then (presence gone, seat still held); a new hub forwards the
 notice to the other relays on a shared LM, not back to the same relay. An old hub understands Resync and just

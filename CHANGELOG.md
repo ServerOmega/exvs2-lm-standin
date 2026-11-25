@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Fix: black screens on cabs 2-4 with peerSync off (2026-11-25).** The live 9r terminal table is sent only with
+  `lmSettings.peerSync` on again. Off sends the one-cab 9r template, requester-only peer list and no cab-left notice,
+  byte for byte as da595d9: the always-on live 9r below left cabs 2-4 black at boot (13:15 PT). The free-play /
+  time-rental change below stays.
 - **Fix: uneven in-store team lists after a test-menu reset (peerSync off).** The 9r terminal table is always built
   from the cabs currently connected, even when `lmSettings.peerSync` is off. A re-register replaces that cab's slot
   instead of sending a one-cab table that wiped peers already learned via AddTarget. Four cabs leaving test in the

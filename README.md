@@ -278,10 +278,10 @@ Two more keys inside `lmSettings` (they send no settings bytes; restart to chang
 
 ```jsonc
 "lmSettings": {
-  "peerSync": false,     // default off: a booting cab still gets the live terminal table (every connected cab,
-                         // its card and name) and already-connected cabs hear the new one (AddTarget). on = also
-                         // the official-LM mesh (peer list on every join, cab-left notices). That mesh caused black
-                         // screens, so leave this off unless you are testing it.
+  "peerSync": false,     // default off: the one-cab replies (9r template, requester-only peer list), as da595d9.
+                         // on = the official-LM mesh: live terminal table of every connected cab, peer list on
+                         // every join, cab-left notices. Both the mesh and the live table alone black-screened
+                         // cabs 2-4 (2026-11-25), so leave this off unless you are testing it.
   "lanMatching": false   // EXPERIMENTAL, default off: in-store (LAN) matching support, so far the clock mesh between
                          // cabs only. Needs peerSync and battleMode 1-6. Room formation is not built (never captured)
 }

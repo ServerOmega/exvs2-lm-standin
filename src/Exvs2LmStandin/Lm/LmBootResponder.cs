@@ -21,7 +21,8 @@ public sealed record LmOutbound(byte Kind, byte[] Payload, string Why, int Delay
 /// cab ULG 27 / 29 (live)   -> 31 (+12 = 1 for 27, 0 for 29); the 28 broadcast is not built yet (GAPS-20261124 G7)
 /// Every 31 return ends with the request's last 8 bytes (the cab matches the return to its call by them).
 /// </code>
-/// With <see cref="Terminals"/> the 9r table lists every connected cab. With <see cref="PeerSync"/> on (lmSettings.peerSync, default off; GAPS-20261124 G1/G2/G4), as the official LM:
+/// With <see cref="Terminals"/> and <see cref="PeerSync"/> on (lmSettings.peerSync, default off; GAPS-20261124 G1/G2/G4), as the official LM
+/// (with peerSync off every reply is the one-cab template, as in da595d9):
 /// <code>
 /// cab ctl 13               -> every listed cab: ctl 0 per terminal [joining terminals, LM, the others] + 13 reply
 /// cab ULG 9                -> 9r built from the terminal list (one 204 B slot per terminal, card entry from 11/12)
@@ -44,14 +45,18 @@ public sealed class LmBootResponder
     public ulong Notice15DelayMs { get; set; } = 4500;
     /// <summary>Operator settings patched into 10r and 9r (docs/PROTOCOL.md §5). Null/empty = the captured bytes.</summary>
     public LmBootSettings? BootSettings { get; set; }
-    /// <summary>[2026-11-24] The store's terminal list shared by the cabs of one LM (live 9r table always; mesh when
-    /// <see cref="PeerSync"/> is on). Null = the fixed one-cab 9r template (tests of the old reply only).</summary>
+    /// <summary>[2026-11-24] The store's terminal list shared by the cabs of one LM, used only with <see cref="PeerSync"/>
+    /// on. Null or peerSync off = the requester-only peer list, the fixed one-cab 9r template and no cab-left notice.</summary>
     public LmTerminalHub? Terminals { get; set; }
     /// <summary>Official-LM mesh (ctl 13 peer list to every cab, cab-left notices, clock mesh). Default is "on when
     /// <see cref="Terminals"/> is set" so existing tests that only attach a hub keep mesh behaviour. The host sets this
     /// from <see cref="LmBootSettings.PeerSyncFor"/> (default off).</summary>
     public bool PeerSync { get => _peerSync ?? Terminals is not null; set => _peerSync = value; }
     private bool? _peerSync;
+    /// <summary>[2026-11-25 fix] The shared terminal list is used only with the peer-sync mesh on. With it off every reply
+    /// (9r table, ctl 13, exit, link lost) is the da595d9 one-cab answer even if a list is attached: the live multi-cab
+    /// 9r black-screened cabs 2-4 (13:15 PT).</summary>
+    private LmTerminalHub? Mesh => PeerSync ? Terminals : null;
     /// <summary>[2026-11-24] In-store (LAN) matching support (GAPS G5/M1): clock mesh between cabs (not room formation). Needs <see cref="Terminals"/>. False = the old answers.</summary>
     public bool LanMatching { get; set; }
 
@@ -99,7 +104,7 @@ public sealed class LmBootResponder
             case 2:
             {
                 if (R32(p, 28) != 0) CabId = R32(p, 28);
-                Terminals?.Rebooted(CabId);
+                Mesh?.Rebooted(CabId);
                 var r = Header(40, 2, 1);
                 U32(r, 20, 0x12); U32(r, 24, 1);
                 EchoTail(r, p);
@@ -111,10 +116,9 @@ public sealed class LmBootResponder
                 var r = Header(32, 13, 1);
                 U32(r, 16, 1);
                 EchoTail(r, p);
-                if (Terminals is { } hub && CabId != 0)
-                    hub.Join(this, CabId);
-                if (PeerSync && Terminals is { } mesh && CabId != 0)
+                if (Mesh is { } mesh && CabId != 0)
                 {
+                    mesh.Join(this, CabId);
                     // Official LM (pass-through 2026-11-24, 170 of these): on each cab's ctl 13 every listed cab, the
                     // newcomer included, gets the same list: the terminals still joining (ctl 13, no ULG 9 yet; usually
                     // just the newcomer), the LM, then the other terminals, each part in join order.
@@ -140,13 +144,13 @@ public sealed class LmBootResponder
                 // ctl 0 request (+16 0x20e340, +24 cab id) and a ctl 3 reply with +16 = 1. We sent +16 = 0 and the cab crashed.
                 if (R32(p, 24) != 0) CabId = R32(p, 24);
                 var req = LeaveNotice(CabId);
-                if (!PeerSync) U32(req, 12, 0x27E);
+                if (Mesh is null) U32(req, 12, 0x27E);
                 var r = Header(32, 3, 1);
                 U32(r, 16, 1);
                 EchoTail(r, p);
-                Terminals?.Leave(this, CabId);
-                if (PeerSync && Terminals is not null)
+                if (Mesh is { } left)
                 {
+                    left.Leave(this, CabId);
                     // Official LM (2026-11-24): the same notice goes to every other linked cab too, before the 3/1 reply,
                     // and the terminal leaves the table (it is appended again when it rejoins).
                     return new[]
@@ -183,9 +187,7 @@ public sealed class LmBootResponder
     /// null when peer sync is off or the cab never joined (or already left).</summary>
     public LmOutbound? LinkLost()
     {
-        if (Terminals is not { } hub || CabId == 0 || !hub.Leave(this, CabId)) return null;
-        // Presence-only (peerSync off): drop the dead socket from the 9r table, but do not send the cab-left mesh notice.
-        if (!PeerSync) return null;
+        if (Mesh is not { } hub || CabId == 0 || !hub.Leave(this, CabId)) return null;
         return new LmOutbound(0, LeaveNotice(CabId), "control-relay type=0 (cab left: link lost)", ToOthers: true);
     }
 
@@ -234,7 +236,7 @@ public sealed class LmBootResponder
                 var index = R32(p, 28);
                 var ip = R32(p, 32);
                 var port = R32(p, 48);
-                Terminals?.SetInfo(this, cabId, index, ip, port);
+                Mesh?.SetInfo(this, cabId, index, ip, port);
                 return new[]
                 {
                     new LmOutbound(2, TerminalInfo3(cabId, index, ip, port), "ulg-push id=3 (terminal info)"),
@@ -258,7 +260,7 @@ public sealed class LmBootResponder
             case 8:
             {
                 var state = p.Length > 28 ? p[28] : (byte)0;
-                Terminals?.SetState(CabId, state);
+                Mesh?.SetState(CabId, state);
                 var ack = Return31(p);
                 if (state == 10) return new[] { new LmOutbound(2, ack, "ulg-reply id=31 flag=1 (state 10)") };
                 var r = Header(56, 4, 0);
@@ -297,7 +299,7 @@ public sealed class LmBootResponder
                 // Card insert. Real LM (all captures): id 5 = the request echoed (+12 first 4 chip-id chars,
                 // +16 0x6d6000, +64 = 1) and an id 11 flag-1 reply (32 B, +12 = 2). Id 5 is also relayed to the other cabs.
                 var five = EntryCard5(p);
-                Terminals?.SetCard(CabId, p);
+                Mesh?.SetCard(CabId, p);
                 var r = Header(32, 11, 1);
                 U32(r, 12, 2);
                 EchoTail(r, p);
@@ -310,7 +312,7 @@ public sealed class LmBootResponder
             }
             case 12:
             {
-                Terminals?.SetPrepare(CabId, p);
+                Mesh?.SetPrepare(CabId, p);
                 var r = (byte[])p.Clone();
                 U16(r, 4, 6);
                 U32(r, 12, 0x1D8);
@@ -371,7 +373,7 @@ public sealed class LmBootResponder
 
     public byte[] TerminalTable9(byte[] request, uint cabId, uint index, uint ip, uint port)
     {
-        if (Terminals is { } hub && hub.Snapshot() is { Count: > 0 } terms) return LiveTable9(request, terms);
+        if (Mesh is { } hub && hub.Snapshot() is { Count: > 0 } terms) return LiveTable9(request, terms);
         var r = Hex(LmTemplates.TerminalTableReply9);
         BootSettings?.ApplyTo9(r);
         U32(r, 16, cabId); U32(r, 20, index); U32(r, 28, ip); U32(r, 44, port);
@@ -429,7 +431,7 @@ public sealed class LmBootResponder
     // ---------- clock sync (kind 4) ----------
     public IReadOnlyList<LmOutbound> OnClock(byte[] p)
     {
-        var mesh = LanMatching && Terminals is not null;
+        var mesh = LanMatching && Mesh is not null;
         if (mesh && p.Length is 120 or 128 && R32(p, 8) == CabId && R32(p, 20) == CabId
             && R32(p, 24) == uint.MaxValue && R32(p, 28) == uint.MaxValue)
         {
