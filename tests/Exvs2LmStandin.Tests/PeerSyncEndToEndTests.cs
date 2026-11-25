@@ -44,8 +44,8 @@ public partial class MultiLmEndToEndTests
     public async Task PeerSync_HubSendsTheNewcomerToTheOtherCab_AndRelayTellsItWhenACabGoesQuiet()
     {
         var net = NextIp();
-        await using var rig = Start(Catalog());
-        var r = await rig.Relay(net + "1", lm: "casual", idleSeconds: 1, idleHoldMs: 5_000);
+        await using var rig = Start(Catalog(peerSync: true));
+        var r = await rig.Relay(net + "1", lm: "casual", idleSeconds: 1, idleHoldMs: 5_000, peerSync: true);
         var a = await CabAs(r, net + "1", net + "11", 4, FakeA);
         await using var b = await CabAs(r, net + "1", net + "12", 5, FakeB);
         Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 2), rig.All());
@@ -69,9 +69,9 @@ public partial class MultiLmEndToEndTests
     public async Task PeerSync_SharedLm_OtherRelayHearsAQuietCabLeft_WithoutWaitingForTheSeatHold()
     {
         var net = NextIp();
-        await using var rig = Start(Catalog(LmSharing.SharedExperimental));
-        var ra = await rig.Relay(net + "2", lm: "casual", id: "home-a", idleSeconds: 1, idleHoldMs: 30_000);
-        var rb = await rig.Relay(net + "3", lm: "casual", id: "home-b");
+        await using var rig = Start(Catalog(LmSharing.SharedExperimental, peerSync: true));
+        var ra = await rig.Relay(net + "2", lm: "casual", id: "home-a", idleSeconds: 1, idleHoldMs: 30_000, peerSync: true);
+        var rb = await rig.Relay(net + "3", lm: "casual", id: "home-b", peerSync: true);
         var a = await CabAs(ra, net + "2", net + "21", 4, FakeA);
         await using var b = await CabAs(rb, net + "3", net + "31", 5, FakeB);
         Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 2), rig.All());

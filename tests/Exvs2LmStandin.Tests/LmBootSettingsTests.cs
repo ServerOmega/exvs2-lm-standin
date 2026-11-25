@@ -101,8 +101,7 @@ public class LmBootSettingsTests
         new object[] { "battleMode", 0, 44, 3 },
         new object[] { "cpuMode", 0, 48, 1 },
         new object[] { "trainingMode", 0, 52, 2 },
-        new object[] { "freePlay", 0, 76, 1 },
-        new object[] { "freePlay", 1, 116, 1 },
+        new object[] { "freePlay", 0, 76, 0 },  // off; on also writes timeRental (see FreePlay_on_...)
         new object[] { "timeRental", 0, 56, 0 },   // template has 1 (on by default); 0 turns it off
         new object[] { "timeRental", 2, 136, 1 },
         new object[] { "battleMode", 2, 124, 5 },
@@ -121,6 +120,33 @@ public class LmBootSettingsTests
         Assert.Equal(value, I32(n10, off10));
         Assert.Equal(Enumerable.Range(off10 + LmBootSettings.Mirror9Delta, 4).Where(i => old9[i] != n9[i]), Diff(old9, n9));
         Assert.Equal(value, I32(n9, off10 + LmBootSettings.Mirror9Delta));
+    }
+
+    [Fact]
+    public void FreePlay_on_with_time_rental_unset_also_writes_time_rental_off()
+    {
+        var s = new LmBootSettings();
+        s.Group(0).Set("freePlay", 1);
+        Assert.Empty(s.Validate());
+        var (old10, old9) = Boot(null);
+        var (n10, n9) = Boot(s);
+        Assert.Equal(1, I32(n10, 76));
+        Assert.Equal(0, I32(n10, 56));
+        Assert.Equal(new[] { 56, 76 }, Diff(old10, n10));
+        Assert.Equal(1, I32(n9, 76 + LmBootSettings.Mirror9Delta));
+        Assert.Equal(0, I32(n9, 56 + LmBootSettings.Mirror9Delta));
+    }
+
+    [Fact]
+    public void Explicit_time_rental_is_kept_when_free_play_is_on()
+    {
+        var s = new LmBootSettings();
+        s.Group(0).Set("freePlay", 1);
+        s.Group(0).Set("timeRental", 1);
+        Assert.Empty(s.Validate());
+        var (n10, _) = Boot(s);
+        Assert.Equal(1, I32(n10, 76));
+        Assert.Equal(1, I32(n10, 56));
     }
 
     [Fact]

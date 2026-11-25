@@ -532,7 +532,7 @@ public sealed class RelayNode : IAsyncDisposable
                     }
                     _o.Info($"cab {from.Address} is on seat {seatSaid}");
                 }
-                var slot = LmApplication.ResyncSlot(m.Kind, m.Payload, includePrepare: _localTerminals is not null);
+                var slot = LmApplication.ResyncSlot(m.Kind, m.Payload, includePrepare: LmBootSettings.PeerSyncFor(_o.LmSettings));
                 if (slot >= 0) cab.Last[slot] = (m.Kind, m.Payload);
                 NoteControl(cab, m.Kind, m.Payload);
                 if (_replays is not null && !cab.Refused && Exvs2LmStandin.Replays.ReplayReceiver.IsReplayMessage(m.Kind, m.Payload))
@@ -658,8 +658,9 @@ public sealed class RelayNode : IAsyncDisposable
     /// </summary>
     private void NotifyLinkLost(RelayCab cab, List<TunnelMessage> toHub)
     {
-        if (_localTerminals is null) return;
-        var lost = cab.Local.LinkLost(); // the local list, when the built-in LM had it
+        // Always drop the quiet cab from the 9r table. The cab-left notice stays mesh-only (peerSync on).
+        var lost = cab.Local.LinkLost();
+        if (!LmBootSettings.PeerSyncFor(_o.LmSettings)) return;
         var id = cab.Local.CabId != 0 ? cab.Local.CabId : cab.TerminalId;
         if (cab.ExitSaid || id == 0) return;
         var o = lost ?? new LmOutbound(0, LmBootResponder.LeaveNotice(id), "control-relay type=0 (cab left: link lost)", ToOthers: true);

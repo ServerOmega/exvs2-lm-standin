@@ -220,13 +220,14 @@ var handler = new MinimalUlgHandler();
 string? lmSerial = null;
 if (serialFile is not null && File.Exists(serialFile)) lmSerial = File.ReadAllText(serialFile).Trim();
 var responder = new LmBootResponder(listen, sessionPort, lmSerial) { BootSettings = cfg.LmSettings is { IsEmpty: false } bs ? bs : null };
-// [2026-11-24] Peer sync (lmSettings.peerSync, default on): one responder per cab sharing the store's terminal list,
-// like the official LM (GAPS G1/G2/G4). Off: the one shared responder, exactly as before.
-var peerTerminals = LmTerminalHub.For(cfg.LmSettings);
-var lanMatching = peerTerminals is not null && LmBootSettings.LanMatchingFor(cfg.LmSettings);
-LmBootResponder ResponderFor(LinkState l) => peerTerminals is null ? responder : l.Responder ??= new LmBootResponder(listen, sessionPort, lmSerial)
+// [2026-11-25] Always one responder per cab sharing a presence list so 9r names every connected cab (even with
+// peerSync off). The official-LM mesh (ctl 13, cab-left, clock) stays off unless lmSettings.peerSync is on.
+var peerTerminals = LmTerminalHub.ForPresence(cfg.LmSettings);
+var mesh = LmBootSettings.PeerSyncFor(cfg.LmSettings);
+var lanMatching = mesh && LmBootSettings.LanMatchingFor(cfg.LmSettings);
+LmBootResponder ResponderFor(LinkState l) => l.Responder ??= new LmBootResponder(listen, sessionPort, lmSerial)
 {
-    BootSettings = responder.BootSettings, Notice15DelayMs = responder.Notice15DelayMs, Terminals = peerTerminals, LanMatching = lanMatching,
+    BootSettings = responder.BootSettings, Notice15DelayMs = responder.Notice15DelayMs, Terminals = peerTerminals, PeerSync = mesh, LanMatching = lanMatching,
 };
 foreach (var l in (cfg.LmSettings ?? new LmBootSettings()).Describe()) log.Always("  lm setting  : " + l);
 if (cfg.LmSettings?.Raw is { Count: > 0 }) log.Warn("lmSettings.raw writes UNVERIFIED bytes into the boot info; cabs may misbehave");

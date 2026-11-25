@@ -31,8 +31,13 @@ public sealed class LmTerminalHub
     /// sends it at its own idle drop instead (RelayDefaults.IdleSeconds, 15 s), where the cab's link is closed.</summary>
     public const int LinkLostSeconds = 20;
 
-    /// <summary>A new list when <paramref name="s"/> has peer sync on (the default), else null (off).</summary>
+    /// <summary>A new list when <paramref name="s"/> has the peer-sync mesh on, else null (mesh off, the default).</summary>
     public static LmTerminalHub? For(LmBootSettings? s) => LmBootSettings.PeerSyncFor(s) ? new LmTerminalHub() : null;
+
+    /// <summary>A terminal list used to build the live 9r table of connected cabs. Always created, including when the
+    /// peer-sync mesh is off, so test re-registers still list every live cab. Does not by itself enable cab-left
+    /// notices or the ctl 13 mesh.</summary>
+    public static LmTerminalHub ForPresence(LmBootSettings? s = null) => For(s) ?? new LmTerminalHub();
 
     private readonly object _gate = new();
     private readonly List<Terminal> _list = new();
