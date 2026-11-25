@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Watch-only LM (`replay-watch`, EXV-51, research prototype).** A Play-button path for the Client:
+  start a stripped local LM that answers discovery and boot, offers one chosen replay (ULG 24 role 2,
+  same layout as the official LM's post-upload offer) and, if the cab asks, sends it in ULG 26 chunks
+  (inferred; a cab opening the replay viewer has not been captured). `WatchStore` writes a
+  `29/replay_store` that lists only that file. No hub or matchmaking. Does not skip the game's Replay
+  menu. Local only; not in a Client build yet.
 - **Fix (EXV-22): names blank on the next time-rental match with the built-in LM.** The cab state (ULG 8) answers now
   follow the official LM, recorded through the pass-through on 2026-11-24 (4 cabs, time rental, names kept): in-match
   state 8 is spread to every cab as state 6 (was 11), state 5 after results as 10 with +36/+40 cleared (was echoed

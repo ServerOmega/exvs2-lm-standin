@@ -141,7 +141,7 @@ may reject a too-empty body.
 ## 4. What the stand-in deliberately does not do
 
 - Live monitor video (`LIVE*`, `LGLive*`)
-- Replay download / viewing (replay *saving* is in §7)
+- Replay download / viewing is only a research prototype (saving is §7, offering is §8); a cab opening the viewer has not been captured yet
 - In-store LAN matchmaking (`LGEntryMatching`, `LGDecideTeam`, tournament host)
 - Cab↔cab battle channels (200–502, etc.)
 
@@ -488,3 +488,37 @@ unchanged and adds the list entry (temp file + move, old list copied to a backup
 own checks is left alone, nothing deleted, list capped at 300 entries with older files kept). The relay answers
 these locally even while relaying (`RelayOptions.ReplayFolder`; null = off, offers go unanswered as before).
 Not yet confirmed on a real cab.
+
+## 8. Replay offering / watch-only LM (ULG 24 role 2), 2026-11-25 (EXV-51)
+
+How the official LM shares a saved replay with the cabs, and what a watch-only stand-in can do
+with that. **A cab actually opening the in-game replay viewer and pulling a file has not been
+captured.** The official session we do have (four cabs, two uploads) is: after each upload the
+LM offers the re-encoded file to every linked cab, including the uploader, about five seconds
+later. None of the cabs answered in that session (they were not in the replay menu).
+
+| Step | Who | Message | What we know |
+|---|---|---|---|
+| After a save | LM → every cab **24** ReplayRecvCheck, 64 B, role 2 | Same layout as the cab's upload check (§7): size and CRC-64 of the *stored* replay body (not the cab's send record; the official LM re-encodes, so size and CRC differ from the upload). Terminal index is 0. One extra 32-bit field between size and CRC is the same on every official offer; its meaning is unknown. |
+| If the cab wants the file (inferred, not seen) | cab → LM **25** ReplaySendStart | By name and by symmetry with §7, this is "send it to me". |
+| (inferred) | LM → cab **26** ReplayRecvUpdate, 320 B chunks | Same chunk layout as the cab's upload, with the LM's role. The cab would answer each chunk with a 26 return (bytes taken; 0 = stop), as the LM does when it is the receiver. |
+
+Cabs also have their own `29/replay_store` (byte-identical copies of LM files have been seen
+across cabs), and the game's local replay menu (`Replay` → `Local`) loads a file list from disk
+(`CAcSeqReplayDiskIo` / `CAcSeqReplayManager`). So a cab may show a list from its own folder
+even if it never pulled the LM's offer in that session. The transfer RPCs are the only known
+way for the LM to give a cab a file it does not already have.
+
+**Watch-only stand-in.** `replay-watch --file` prepares a folder whose list has only that
+replay (`Replays/WatchStore`), starts a local-only node (discovery + boot, no hub), and
+(`Replays/ReplayWatch`) offers ULG 24 role 2 after the cab is up. If the cab sends 25, it
+sends 26 chunks. That send path is **inferred** and must be confirmed on a cab before a Client
+Play button relies on it. A second, non-RPC path is to write the single replay into the cab's
+own `29/replay_store` (with a backup); the menu would then list it locally. Neither path skips
+the game's menus. Time rental is not required; free play is the default for this mode. The cab
+still needs an LM to boot, and almost certainly the card server, because the attract loop
+loads server data from it. A plain 127.x listen address is unproven (cabs find the LM by
+broadcast; the official LM refuses 127.x because no adapter owns it). Use the cab's LAN
+address, or an address on a loopback adapter.
+
+See `ReplayWatchCli` and the tests in `ReplayWatchTests`.

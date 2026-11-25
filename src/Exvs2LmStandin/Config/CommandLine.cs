@@ -146,5 +146,6 @@ public static class CommandLine
                                    Use with --lm-battle-mode 1-6
         Advanced: --tick-ms N, --no-respond, --session-request-on-hello, --periodic-control
         Command-line options override standin.json.
+        Other commands: replay-watch --help  (watch-only LM, EXV-51; no hub or matchmaking)
         """;
 }
