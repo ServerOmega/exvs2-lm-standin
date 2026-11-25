@@ -217,10 +217,11 @@ discards its replies. No new tunnel opcode. `CabDown` at the end of the hold doe
 15 s could already match it. Changing the relay's link drop also changes its seat-reclaim behaviour (tested at
 15 s), so this patch leaves it at 15 s and sends the notice there; `--idle-s 20` is available for a real-cab comparison.
 
-**LAN clock mesh (experimental, default off).** `"lanMatching": true` inside `lmSettings`, or `--lan-matching on`
-on the stand-in/relay, caches each cab's 120/128 B clock list, relays it to the other cabs, and answers peer probes
-with it (docs/PROTOCOL.md §3c). Needs peer sync on. With it off, clocks are exactly as before (non-LM target gets
-40 B, own list dropped). On a relay clocks remain local by default: set the flag/file **on the relay**, not just
+**Clock mesh (part of peer sync since 2026-11-25).** With `"peerSync": true` the LM caches each cab's 120/128 B
+clock list, relays it to the other cabs, and answers peer probes with it (docs/PROTOCOL.md §3c). It used to need
+`"lanMatching": true` as well; without it a cab told about other cabs got the 40 B self answer for them, never
+finished registering (ULG 10 again after 5 s) and black-screened. With peer sync off, clocks are exactly as before
+(non-LM target gets 40 B, own list dropped). `lanMatching` changes nothing for now. On a relay clocks remain local by default: set the flag/file **on the relay**, not just
 the hub. `--remote-clock` moves them to the hub; internet delay makes that unsuitable for real clock sync. This is
 LAN matching infrastructure only: ULG 7/13/14/30 and actual room formation have not been captured and are still
 unimplemented. Do not expect battleMode 1-6 to work yet. No Client or matchmaker setting was changed.

@@ -282,8 +282,11 @@ Two more keys inside `lmSettings` (they send no settings bytes; restart to chang
                          // on = the official-LM mesh: live terminal table of every connected cab, peer list on
                          // every join, cab-left notices. Both the mesh and the live table alone black-screened
                          // cabs 2-4 (2026-11-25), so leave this off unless you are testing it.
-  "lanMatching": false   // EXPERIMENTAL, default off: in-store (LAN) matching support, so far the clock mesh between
-                         // cabs only. Needs peerSync and battleMode 1-6. Room formation is not built (never captured)
+                         // Cause found 2026-11-25: the cabs probe every terminal they are told about and drop the
+                         // registration when a probe for another cab gets the self answer; peerSync now includes
+                         // the clock mesh (below) that answers those probes like the official LM. Untested on cabs.
+  "lanMatching": false   // EXPERIMENTAL, default off, no effect yet: reserved for in-store (LAN) matching. Its clock
+                         // mesh moved into peerSync. Room formation is not built (never captured)
 }
 ```
 

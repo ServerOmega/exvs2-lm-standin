@@ -28,8 +28,13 @@ public sealed record LmOutbound(byte Kind, byte[] Payload, string Why, int Delay
 /// cab ULG 9                -> 9r built from the terminal list (one 204 B slot per terminal, card entry from 11/12)
 /// cab ctl 3 / link lost    -> ctl 0 (+16 0x20e340, +24 the cab) to every other cab; the terminal leaves the list
 /// </code>
-/// With <see cref="LanMatching"/> too (lmSettings.lanMatching, default off; G5): a cab's 120/128 B clock list is relayed
-/// to the other cabs (+12 = LM id) and answers their 24 B probes for that cab.
+/// cab kind 4 own list      -> relayed to every other listed cab (+12 = LM id) and kept to answer their probes for it (G5)
+/// cab kind 4 probe (cab X) -> X's last own list (120/128 B), or the 40 B answer until X has sent one
+/// [2026-11-25] The clock mesh is part of peer sync (it was behind lmSettings.lanMatching): a cab that is told about
+/// other terminals (ctl 0 list, 9r slots) probes each of them and does not finish registering (no ULG 22, ULG 10 again
+/// after 5 s) when a probe for another cab gets the 40 B self answer. That retry, then black screens on cabs 2-4, is
+/// what the live multi-cab 9r did on 2026-11-25 (09:45 and 13:15 PT); the official LM answers those probes with the
+/// other cab's list (pass-through 2026-11-24).
 /// Replies end with the request's last 8 bytes (the LM echoes them). Large payloads go out as c0 fragments.
 /// </summary>
 public sealed class LmBootResponder
@@ -57,7 +62,9 @@ public sealed class LmBootResponder
     /// (9r table, ctl 13, exit, link lost) is the da595d9 one-cab answer even if a list is attached: the live multi-cab
     /// 9r black-screened cabs 2-4 (13:15 PT).</summary>
     private LmTerminalHub? Mesh => PeerSync ? Terminals : null;
-    /// <summary>[2026-11-24] In-store (LAN) matching support (GAPS G5/M1): clock mesh between cabs (not room formation). Needs <see cref="Terminals"/>. False = the old answers.</summary>
+    /// <summary>[2026-11-24] In-store (LAN) matching support (GAPS G5/M1). Since 2026-11-25 the clock mesh it used to switch
+    /// on comes with <see cref="PeerSync"/> (a listed cab must be able to clock-sync with the others), so this changes no
+    /// reply for now; kept for the settings file and later in-store matching work.</summary>
     public bool LanMatching { get; set; }
 
     public LmBootResponder(IPAddress lmAddress, ushort lmSessionPort = 48000, string? serial = null, Func<DateTimeOffset>? now = null)
@@ -431,7 +438,9 @@ public sealed class LmBootResponder
     // ---------- clock sync (kind 4) ----------
     public IReadOnlyList<LmOutbound> OnClock(byte[] p)
     {
-        var mesh = LanMatching && Mesh is not null;
+        // [2026-11-25] With peer sync on, always (was: only with LanMatching). The cabs probe every terminal they were
+        // told about; a 40 B self answer for another cab made cabs 2-4 drop the registration and retry after 5 s.
+        var mesh = Mesh is not null;
         if (mesh && p.Length is 120 or 128 && R32(p, 8) == CabId && R32(p, 20) == CabId
             && R32(p, 24) == uint.MaxValue && R32(p, 28) == uint.MaxValue)
         {

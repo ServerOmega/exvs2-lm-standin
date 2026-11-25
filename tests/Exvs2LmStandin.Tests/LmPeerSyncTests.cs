@@ -274,11 +274,111 @@ public class LmPeerSyncTests
     [Fact]
     public void Clock_mesh_off_keeps_the_old_answers()
     {
+        // Peer sync off (a list attached anyway): the old answers, no relay.
         var hub = new LmTerminalHub();
-        var a = Cab(hub); var b = Cab(hub);
+        LmBootResponder R() => new(LmIp, now: () => Now) { Terminals = hub, PeerSync = false };
+        var a = R(); var b = R();
         Boot(a, A, 0); Boot(b, B, 1);
         Assert.Empty(b.OnClock(OwnList(B)));
         Assert.Equal(40, Assert.Single(a.OnClock(Probe(B))).Payload.Length);
+    }
+
+    // ---------- [2026-11-25] the clock mesh comes with peer sync (black screens on cabs 2-4) ----------
+    // Pass-through 2026-11-24 (official LM, 4 cabs): after its 9r the joining cab probes itself, the LM and every earlier
+    // cab, and sends ULG 22 only once they are answered. The official LM answers the probe for another cab with that
+    // cab's own list (128 B), or 40 B before it has one and then relays the list when it comes. With peerSync on and
+    // lanMatching off the stand-in gave 40 B and dropped the lists: cabs 2-4 sent ULG 10 again after 5 s and went black.
+
+    static LmApplication App(LmBootSettings s, LmTerminalHub? hub) => new(LmIp, now: () => Now, bootSettings: s, terminals: hub);
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Peer_sync_on_joining_cab_gets_the_official_boot_and_its_probes_answered(bool? lanMatching)
+    {
+        var on = new LmBootSettings { PeerSync = true, LanMatching = lanMatching };
+        var hub = LmApplication.NewTerminalsFor(on);
+        var a = App(on, hub); var b = App(on, hub);
+        a.Handle(0, Ctl(2, A), out _, out _); Boot(a, A, 0);
+        var relayA = Assert.Single(a.Handle(4, OwnList(A), out _, out _));
+        Assert.True(relayA.ToOthers);
+
+        // ctl 13: the peer list [newcomer, LM, earlier cabs], each also to the others, then the 13 reply.
+        b.Handle(0, Ctl(2, B), out _, out _);
+        var ctl = b.Handle(0, Ctl(13, B), out _, out _);
+        Assert.Equal(new[] { B, b.LmId, A }, PeerIds(ctl.Where(o => !o.ToOthers)));
+        Assert.Equal(new[] { B, b.LmId, A }, PeerIds(ctl.Where(o => o.ToOthers)));
+
+        // ULG 9: push 3 for the newcomer (to it and the others), then the 9r: join order, newcomer last, no duplicates.
+        var reg = b.Handle(2, Terminal9(B, 1), out _, out _);
+        Assert.Equal(new[] { 3, 3, 9 }, reg.Select(o => (int)Id(o.Payload)).ToArray());
+        Assert.Equal(B, U(reg[0].Payload, 24));
+        Assert.Equal(new[] { A, B }, Table9Ids(reg.Single(o => Id(o.Payload) == 9).Payload));
+
+        // The probes it sends next: itself 40 B, the LM 128 B, cab A = A's own list with the probe's echo.
+        Assert.Equal(40, Assert.Single(b.Handle(4, Probe(B), out _, out _)).Payload.Length);
+        Assert.Equal(128, Assert.Single(b.Handle(4, Probe(b.LmId), out _, out _)).Payload.Length);
+        var forA = Assert.Single(b.Handle(4, Probe(A), out _, out _));
+        Assert.False(forA.ToOthers);
+        Assert.Equal(128, forA.Payload.Length);
+        Assert.Equal(2, forA.Payload[0] & 0xFF);
+        Assert.Equal(0u, U(forA.Payload, 12));
+        Assert.Equal(A, U(forA.Payload, 20));
+        Assert.Equal(Probe(A)[16..24], forA.Payload[24..32]);
+        Assert.Equal(OwnList(A)[40..], forA.Payload[40..]);
+
+        // Its own list goes to the earlier cabs, +12 = the LM id.
+        var relayB = Assert.Single(b.Handle(4, OwnList(B), out _, out _));
+        Assert.True(relayB.ToOthers);
+        Assert.Equal(b.LmId, U(relayB.Payload, 12));
+        Assert.Equal(B, U(relayB.Payload, 20));
+    }
+
+    [Fact]
+    public void Peer_sync_on_probe_before_the_other_cab_has_a_list_gets_40_then_the_list_is_relayed()
+    {
+        // Official 22:15:07: cab 1's probe for the newcomer got 40 B (.174), the newcomer's list followed (.241).
+        var on = new LmBootSettings { PeerSync = true };
+        var hub = LmApplication.NewTerminalsFor(on);
+        var a = App(on, hub); var b = App(on, hub);
+        Boot(a, A, 0); Boot(b, B, 1);
+        Assert.Equal(40, Assert.Single(a.Handle(4, Probe(B), out _, out _)).Payload.Length);
+        Assert.True(Assert.Single(b.Handle(4, OwnList(B), out _, out _)).ToOthers);
+        Assert.Equal(128, Assert.Single(a.Handle(4, Probe(B), out _, out _)).Payload.Length);
+    }
+
+    [Fact]
+    public void Peer_sync_on_re_registration_keeps_one_slot_per_cab()
+    {
+        // The 5 s retry (ULG 10/16/17/9 again on the same link) must not add the cab twice.
+        var on = new LmBootSettings { PeerSync = true };
+        var hub = LmApplication.NewTerminalsFor(on);
+        var a = App(on, hub); var b = App(on, hub);
+        Boot(a, A, 0); Boot(b, B, 1);
+        var again = b.Handle(2, Terminal9(B, 1), out _, out _).Single(o => Id(o.Payload) == 9).Payload;
+        Assert.Equal(new[] { A, B }, Table9Ids(again));
+        Assert.Equal(new[] { A, B }, hub!.Ids());
+    }
+
+    [Fact]
+    public void Lan_matching_flag_changes_no_clock_reply_now()
+    {
+        byte[][] Run(bool? lan)
+        {
+            var s = new LmBootSettings { PeerSync = true, LanMatching = lan };
+            var hub = LmApplication.NewTerminalsFor(s);
+            var a = App(s, hub); var b = App(s, hub);
+            Boot(a, A, 0); a.Handle(4, OwnList(A), out _, out _); Boot(b, B, 1);
+            return new[] { Probe(B), Probe(b.LmId), Probe(A), OwnList(B) }
+                .Select(p => Assert.Single(b.Handle(4, p, out _, out _)).Payload).ToArray();
+        }
+        var off = Run(null); var on = Run(true);
+        for (var i = 0; i < off.Length; i++)
+        {
+            Assert.Equal(off[i].Length, on[i].Length);
+            Assert.Equal(off[i][12..], on[i][12..]); // the first words are the LM clock, which moves
+        }
     }
 
     [Fact]
