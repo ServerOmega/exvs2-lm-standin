@@ -149,6 +149,16 @@ public static class SettingsCatalog
         LmGroup0("cpuMode", "LM: CPU mode", "CPU battles setting, 0-1 (group 0). Not yet tested on a real cab.", new[] { Template, "0", "1" }),
         LmGroup0("trainingMode", "LM: training mode", "Training mode setting, 0-2 (group 0). Not yet tested on a real cab.", new[] { Template, "0", "1", "2" }),
         LmGroup0("connectionNum", "LM: group 0 cabs", "group[0].connectionNum (1-16). template = as captured (16).", null),
+        new() { Key = "lmSettings", Label = "LM: peer sync", Page = SettingPage.Lm, Live = false, Choices = new[] { "on", "off" },
+            Help = "on (default) = like the official LM: every cab hears each join (peer list), gets the live terminal table and hears when a cab leaves. off = the old behaviour. Restart.",
+            Get = c => OnOff(Exvs2LmStandin.Lm.LmBootSettings.PeerSyncFor(c.LmSettings)),
+            Set = (c, v) => Bool(v, b => { c.LmSettings ??= new(); c.LmSettings.PeerSync = b ? null : false; TidyLm(c); }),
+            FileValue = c => c.LmSettings },
+        new() { Key = "lmSettings", Label = "LM: LAN matching", Page = SettingPage.Lm, Live = false, Choices = new[] { "off", "on" },
+            Help = "EXPERIMENTAL, off by default. on = in-store (LAN) matching support: clock sync between cabs only (not room formation). Needs peer sync on and battle mode 1-6. Not yet tested on a real cab. Restart.",
+            Get = c => OnOff(c.LmSettings?.LanMatching == true),
+            Set = (c, v) => Bool(v, b => { c.LmSettings ??= new(); c.LmSettings.LanMatching = b ? true : null; TidyLm(c); }),
+            FileValue = c => c.LmSettings },
     };
 
     public static IReadOnlyList<SettingDef> Page(SettingPage p) => Everything.Where(s => s.Page == p).ToList();

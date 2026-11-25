@@ -199,7 +199,29 @@ not been updated) still lists the seat as taken. The same cab (same home, same a
 TERMINAL No.) can come back after a loading hiccup and reclaim the seat instead of getting 21-01.
 After that hold, `CabDown` is sent and another cab may take the seat. This is separate from the
 60 s hold when the *relay* itself drops. The standalone stand-in LM (not the relay) still uses a
-120 s idle timeout.
+120 s link idle timeout; with peer sync it tells the other cabs the terminal left after **20 s** of silence.
+
+**Terminal presence (2026-11-24, GAPS G1/G2/G4).** `lmSettings.peerSync` defaults to on, for each hub LM and for the
+relay's local fallback. Every join (ctl 13) sends the peer list to all cabs, 9r lists the connected terminals with
+their card/name/class entry (from their last ULG 11/12, in memory only), and Exit & Save or a dropped link sends the
+cab-left notice (ctl 0 +16 0x20e340) to the others. The relay sends it to its local cabs **at its idle drop** (15 s),
+not 60 s later when the seat hold ends. It also sends a silent Resync ctl 3 to the hub then (presence gone, seat
+still held); a new hub forwards the notice to the other relays on a shared LM, not back to the same relay. An old
+hub understands Resync and just discards its replies. No new tunnel opcode. `CabDown` at the end of the hold does
+not send it again. Peer sync off sends exactly the old replies (`--lm-peer-sync off`, or `"peerSync": false`).
+
+**Why keep the relay's 15 s?** The full-bytes pass-through output leaves out keepalive-only datagrams, so the
+19-30 s from last recorded message to the official LM's notice is only an upper bound on its true silence timer.
+15 s could already match it. Changing the relay's link drop also changes its seat-reclaim behaviour (tested at
+15 s), so this patch leaves it at 15 s and sends the notice there; `--idle-s 20` is available for a real-cab comparison.
+
+**LAN clock mesh (experimental, default off).** `"lanMatching": true` inside `lmSettings`, or `--lan-matching on`
+on the stand-in/relay, caches each cab's 120/128 B clock list, relays it to the other cabs, and answers peer probes
+with it (docs/PROTOCOL.md §3c). Needs peer sync on. With it off, clocks are exactly as before (non-LM target gets
+40 B, own list dropped). On a relay clocks remain local by default: set the flag/file **on the relay**, not just
+the hub. `--remote-clock` moves them to the hub; internet delay makes that unsuitable for real clock sync. This is
+LAN matching infrastructure only: ULG 7/13/14/30 and actual room formation have not been captured and are still
+unimplemented. Do not expect battleMode 1-6 to work yet. No Client or matchmaker setting was changed.
 
 **After a reconnect, seated cabs first (0.3.2).** Cabs the hub had refused stay local on reconnect
 and ask again on the retry timer, so after a hub restart the cabs that were seated get their seats

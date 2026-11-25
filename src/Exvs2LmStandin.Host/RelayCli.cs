@@ -49,6 +49,10 @@ static class RelayCli
               --no-fallback          don't answer cabs locally while the hub is unreachable
               --lm-settings-file FILE  LM settings the local fallback sends at cab boot (JSON, the "lmSettings"
                                      object from standin.json; docs/PROTOCOL.md §5). Hub LMs use "lmSettings" in --lms-file
+              --lm-peer-sync on|off  store terminal sync like the official LM (peer list to every cab, live
+                                     terminal table, cab-left notice); default on. Overrides the settings file
+              --lan-matching on|off  EXPERIMENTAL in-store (LAN) matching support: clock mesh between cabs
+                                     only (room formation not implemented); default off. Overrides the settings file
               --remote-clock         send clock sync to the hub too (default: answered here)
               --allow-seat-change    let the web UI (through the hub) change this cab's terminal number;
                                      off by default. Only the terminal number, only while the cab is closed,
@@ -332,6 +336,25 @@ static class RelayCli
         return s.IsEmpty ? null : s;
     }
 
+    /// <summary>--lm-settings-file plus --lm-peer-sync / --lan-matching (the flags win).</summary>
+    static Exvs2LmStandin.Lm.LmBootSettings? RelayLmSettings(string[] a)
+    {
+        var s = ReadLmSettings(Opt(a, "--lm-settings-file"));
+        bool? Flag(string name)
+        {
+            if (Opt(a, name) is not { } v) return null;
+            return v.Trim().ToLowerInvariant() switch
+            {
+                "on" or "true" or "1" or "yes" => true,
+                "off" or "false" or "0" or "no" => false,
+                _ => throw new ArgumentException($"{name}: '{v}' must be on or off"),
+            };
+        }
+        if (Flag("--lm-peer-sync") is bool ps) (s ??= new()).PeerSync = ps;
+        if (Flag("--lan-matching") is bool lan) (s ??= new()).LanMatching = lan;
+        return s is { IsEmpty: false } ? s : null;
+    }
+
     static async Task<int> RunRelay(string[] a)
     {
         var hubText = Opt(a, "--hub") ?? throw new ArgumentException("--hub HOST[:PORT] is required");
@@ -372,7 +395,7 @@ static class RelayCli
             LmCode = ReadCode(a),
             SeatConflict = Exvs2LmStandin.Session.SeatGuard.Parse(Opt(a, "--seat-conflict")),
             LocalFallback = !a.Contains("--no-fallback"),
-            LmSettings = ReadLmSettings(Opt(a, "--lm-settings-file")),
+            LmSettings = RelayLmSettings(a),
             LocalClock = !a.Contains("--remote-clock"),
             SeatChange = seatOpts,
             InjectRttMs = inject,
@@ -395,7 +418,9 @@ static class RelayCli
         var idle = IntOpt(a, "--idle-s", RelayDefaults.IdleSeconds, 1, 3600);
         info($"EXVS2 LM relay (EXPERIMENTAL) ready on {lan}, hub {host}:{port}, LM {(Opt(a, "--lm") is { } l ? $"'{l}'" : "(hub default)")}. Cabs with no packets for {idle} s are dropped (seat held {RelayDefaults.SeatHoldMs / 1000} s for the same cab). Start your game now. Stop with Ctrl+C.");
         if (Opt(a, "--lm-settings-file") is not null)
-            info($"Local fallback LM settings at cab boot: {(ReadLmSettings(Opt(a, "--lm-settings-file")) ?? new()).Summary()} (the hub's LM sends its own while connected)");
+            info($"Local fallback LM settings at cab boot: {(RelayLmSettings(a) ?? new()).Summary()} (the hub's LM sends its own while connected)");
+        else if (RelayLmSettings(a) is { } flags)
+            info($"Local LM: {flags.Summary()}");
         if (inject > 0) warn($"TEST: adding {inject} ms round trip to the hub");
         info(SeatStatusLine(relay.SeatChanger));
         await WaitForStop();

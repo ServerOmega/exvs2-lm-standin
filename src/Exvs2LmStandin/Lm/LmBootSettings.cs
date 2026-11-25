@@ -24,6 +24,25 @@ public sealed class LmBootSettings
     /// Offsets 28-384 are mirrored into 9r (+204) because 9r carries the same bytes there.</summary>
     public List<LmRawPatch>? Raw { get; set; }
 
+    /// <summary>[2026-11-24, GAPS G1/G2/G4] Store terminal sync like the official LM: the peer list to every cab on each
+    /// join (ctl 13), a live terminal table (9r: one slot per connected cab with its card entry) and the cab-left notice
+    /// (ctl 0 +16 0x20e340) to the other cabs. Null = on; false = the old behaviour (requester-only list, fixed table,
+    /// no notice to other cabs). Sends no bytes of its own into 10r/9r settings.</summary>
+    public bool? PeerSync { get; set; }
+
+    /// <summary>[2026-11-24, GAPS G5/M1] In-store (LAN) matching support, EXPERIMENTAL. Null/false = off (exactly the
+    /// old behaviour). On: the clock mesh between cabs (each cab's kind-4 clock list is relayed to the other cabs and
+    /// answers their probes for that cab) only (not room formation). Pair it with
+    /// groups[0].battleMode 1-6. Needs <see cref="PeerSync"/> (the mesh uses the terminal list).</summary>
+    public bool? LanMatching { get; set; }
+
+    [JsonIgnore] public bool PeerSyncOn => PeerSync != false;
+    [JsonIgnore] public bool LanMatchingOn => LanMatching == true && PeerSyncOn;
+
+    /// <summary>Peer sync for an optional settings object (null settings = defaults: on).</summary>
+    public static bool PeerSyncFor(LmBootSettings? s) => s?.PeerSyncOn ?? true;
+    public static bool LanMatchingFor(LmBootSettings? s) => s?.LanMatchingOn ?? false;
+
     // ---------- wire layout (docs/PROTOCOL.md §5) ----------
     /// <summary>settingFile[0] starts here in 10r; records are 156 B (settingFile[n] at 28 + 156n).</summary>
     public const int Record0In10 = 28;
@@ -59,11 +78,14 @@ public sealed class LmBootSettings
     public bool IsEmpty =>
         TotalConnectionNum is null
         && (Groups is null || Groups.All(g => g is null || g.IsEmpty))
-        && (Raw is null || Raw.Count == 0);
+        && (Raw is null || Raw.Count == 0)
+        && PeerSync is null && LanMatching is null;
 
     public LmBootSettings Clone() => new()
     {
         TotalConnectionNum = TotalConnectionNum,
+        PeerSync = PeerSync,
+        LanMatching = LanMatching,
         Groups = Groups?.Select(g => g?.Clone()).ToList(),
         Raw = Raw?.Select(r => r with { }).ToList(),
     };
@@ -97,6 +119,7 @@ public sealed class LmBootSettings
                 e.Add($"{prefix}.raw: offset {r.Offset} must be 4-aligned and within {Record0In10}-{SettingsEnd10 - 4} (the settings records)");
         }
         if (Raw is { } raw && raw.GroupBy(r => r.Offset).Any(x => x.Count() > 1)) e.Add($"{prefix}.raw: the same offset is listed twice");
+        if (LanMatching == true && PeerSync == false) e.Add($"{prefix}.lanMatching: needs peerSync on (the clock mesh uses the terminal list)");
         return e;
     }
 
@@ -150,10 +173,18 @@ public sealed class LmBootSettings
             yield return $"group[{i}] " + string.Join(", ", parts);
         }
         foreach (var r in Raw ?? new()) yield return $"raw offset {r.Offset} = {r.Value} (UNVERIFIED)";
+        yield return $"peerSync {(PeerSyncOn ? "on" : "off")}{(PeerSync is null ? "" : " (set)")}";
+        yield return $"lanMatching {(LanMatchingOn ? "on (EXPERIMENTAL)" : "off")}{(LanMatching is null ? "" : " (set)")}{(LanMatching == true && !PeerSyncOn ? " (needs peerSync)" : "")}";
     }
 
     /// <summary>One line for the console/log: "template (unchanged)" or the changed fields.</summary>
-    public string Summary() => IsEmpty ? "template (unchanged)" : string.Join(", ", Writes().Select(w => $"{w.Name}={w.Value}"));
+    public string Summary()
+    {
+        var parts = Writes().Select(w => $"{w.Name}={w.Value}").ToList();
+        if (PeerSync is bool ps) parts.Add($"peerSync={(ps ? "on" : "off")}");
+        if (LanMatching is bool lan) parts.Add($"lanMatching={(lan ? "on" : "off")}");
+        return parts.Count == 0 ? "template (unchanged)" : string.Join(", ", parts);
+    }
 }
 
 /// <summary>One of <c>settingFile[0].group[0..2]</c>. Null = keep the template value.</summary>
