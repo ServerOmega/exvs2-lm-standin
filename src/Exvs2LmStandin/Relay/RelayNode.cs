@@ -25,7 +25,14 @@ public sealed class RelayOptions
     /// <summary>Answer discovery and broadcast announces. Off in loopback tests.</summary>
     public bool Discovery { get; init; } = true;
     public int AnnounceIntervalMs { get; init; } = 5000;
+    /// <summary>[2026-11-25 one LM per cab] Send the periodic LM announce straight to the <see cref="AllowedCabs"/>
+    /// (unicast, same ports) instead of broadcasting it. Several stand-in LMs on one PC/LAN each serve one cab this way:
+    /// a cab never hears another LM's announce (two LMs heard = error 21-11). Ignored while <see cref="AllowedCabs"/> is
+    /// empty (then the announce is broadcast as before). Default off.</summary>
+    public bool AnnounceToAllowedCabsOnly { get; init; }
     public uint Group { get; init; } = 3;
+    /// <summary>Local/fallback LM serial (12 ASCII letters/digits). Null keeps the existing blank serial.</summary>
+    public string? Serial { get; init; }
     /// <summary>Operator settings the built-in (local/fallback) LM sends at cab boot. Null = captured template.
     /// While the hub is up, the hub's LM answers boot info with its own settings.</summary>
     public Exvs2LmStandin.Lm.LmBootSettings? LmSettings { get; init; }
@@ -586,7 +593,7 @@ public sealed class RelayNode : IAsyncDisposable
         toHub.RemoveAll(t => t.Type == TunnelType.App && t.Key == cab.Key);
     }
 
-    private LmApplication NewLocalApp() => new(_o.LanIp, 48000, bootSettings: _o.LmSettings, terminals: _localTerminals);
+    private LmApplication NewLocalApp() => new(_o.LanIp, 48000, serial: _o.Serial, bootSettings: _o.LmSettings, terminals: _localTerminals);
 
     /// <summary>[2026-11-24] The local cabs' terminal list for the built-in LM (peer sync; null = off).</summary>
     private LmTerminalHub? _localTerminals;
@@ -751,6 +758,10 @@ public sealed class RelayNode : IAsyncDisposable
         catch (OperationCanceledException) { }
     }
 
+    /// <summary>Where the periodic announce goes: the broadcast address, or (one LM per cab) only the allowed cabs.</summary>
+    public static IReadOnlyList<IPAddress> AnnounceTargets(RelayOptions o) =>
+        o.AnnounceToAllowedCabsOnly && !o.AllowedCabs.IsEmpty ? o.AllowedCabs.Addresses.ToList() : new[] { IPAddress.Broadcast };
+
     private async Task AnnounceLoop()
     {
         while (!_cts.IsCancellationRequested)
@@ -758,11 +769,13 @@ public sealed class RelayNode : IAsyncDisposable
             var payload = _discovery.LocalAnnounce.ToBytes();
             List<ushort> cabPorts;
             lock (_lock) cabPorts = _cabs.Values.Select(c => (ushort)c.Link.Peer.Port).Distinct().ToList();
-            foreach (var p in Enumerable.Range(_o.DiscoveryPort, _o.Seats).Select(p => (ushort)p).Concat(cabPorts))
-            {
-                try { await _discoverySocket!.SendAsync(payload, new IPEndPoint(IPAddress.Broadcast, p)); }
-                catch (Exception ex) { _o.Debug($"announce to :{p} failed: {ex.Message}"); }
-            }
+            var targets = AnnounceTargets(_o);
+            foreach (var p in Enumerable.Range(_o.DiscoveryPort, _o.Seats).Select(p => (ushort)p).Concat(cabPorts).Distinct())
+                foreach (var to in targets)
+                {
+                    try { await _discoverySocket!.SendAsync(payload, new IPEndPoint(to, p)); }
+                    catch (Exception ex) { _o.Debug($"announce to :{p} failed: {ex.Message}"); }
+                }
             try { await Task.Delay(_o.AnnounceIntervalMs, _cts.Token); } catch (OperationCanceledException) { return; }
         }
     }
