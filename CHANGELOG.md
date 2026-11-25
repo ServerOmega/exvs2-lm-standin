@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Fix (EXV-22): names blank on the next time-rental match with the built-in LM.** The cab state (ULG 8) answers now
+  follow the official LM, recorded through the pass-through on 2026-11-24 (4 cabs, time rental, names kept): in-match
+  state 8 is spread to every cab as state 6 (was 11), state 5 after results as 10 with +36/+40 cleared (was echoed
+  as 5), and the cab's +32 byte is echoed. 2->2, 11->3, 6->11 and the ack-only answer to 10 were already right.
 - **LM traffic journal (`RelayOptions.TrafficLogDir`, diagnostics).** A payload-free JSON-lines record of each cab's
   ULG messages to the relay node and the built-in LM's answers: time, seat, cab port, direction, id, flag, length and
   the game's RPC name (ids 3-7 are LM-to-cab calls: AddTarget, SpreadInfo, NoticeEntryCardResult, SpreadPrepare,
