@@ -50,8 +50,10 @@ public sealed class LmBootResponder
     public ulong Notice15DelayMs { get; set; } = 4500;
     /// <summary>Operator settings patched into 10r and 9r (docs/PROTOCOL.md §5). Null/empty = the captured bytes.</summary>
     public LmBootSettings? BootSettings { get; set; }
-    /// <summary>[2026-11-24] The store's terminal list shared by the cabs of one LM, used only with <see cref="PeerSync"/>
-    /// on. Null or peerSync off = the requester-only peer list, the fixed one-cab 9r template and no cab-left notice.</summary>
+    /// <summary>[2026-11-24] The store's terminal list shared by the cabs of one LM. With <see cref="PeerSync"/> on it
+    /// also drives the live 9r, the ctl 13 peer list, cab-left notices and the clock mesh. With it off (or a list
+    /// attached and PeerSync set false) those replies stay the one-cab template, but ULG 9 still records each cab here
+    /// so a newcomer can be sent id 3 for the cabs already listed.</summary>
     public LmTerminalHub? Terminals { get; set; }
     /// <summary>Official-LM mesh (ctl 13 peer list to every cab, cab-left notices, clock mesh). Default is "on when
     /// <see cref="Terminals"/> is set" so existing tests that only attach a hub keep mesh behaviour. The host sets this
@@ -243,13 +245,26 @@ public sealed class LmBootResponder
                 var index = R32(p, 28);
                 var ip = R32(p, 32);
                 var port = R32(p, 48);
-                Mesh?.SetInfo(this, cabId, index, ip, port);
-                return new[]
+                // Track this cab even when the peer-sync mesh is off, so a newcomer can be told about the
+                // cabs already here (id 3). Live 2026-11-25 15:13 PT: earlier cabs listed later ones from the
+                // id 3 relay, but the later cabs never got id 3 for the earlier ones; 9r stayed the one-cab
+                // template because peerSync was off (bootSettings null after a data copy).
+                Terminals?.SetInfo(this, cabId, index, ip, port);
+                var outs = new List<LmOutbound>
                 {
-                    new LmOutbound(2, TerminalInfo3(cabId, index, ip, port), "ulg-push id=3 (terminal info)"),
-                    new LmOutbound(2, TerminalInfo3(cabId, index, ip, port), "ulg-relay id=3 (new terminal)", ToOthers: true),
-                    new LmOutbound(2, TerminalTable9(p, cabId, index, ip, port), "ulg-reply id=9 flag=1 (terminal table)"),
+                    new(2, TerminalInfo3(cabId, index, ip, port), "ulg-push id=3 (terminal info)"),
+                    new(2, TerminalInfo3(cabId, index, ip, port), "ulg-relay id=3 (new terminal)", ToOthers: true),
                 };
+                if (Terminals is { } listed)
+                {
+                    foreach (var t in listed.Snapshot())
+                    {
+                        if (!t.HasInfo || t.Id == 0 || t.Id == cabId) continue;
+                        outs.Add(new LmOutbound(2, TerminalInfo3(t.Id, t.Index, t.Ip, t.Port), "ulg-push id=3 (already listed)"));
+                    }
+                }
+                outs.Add(new LmOutbound(2, TerminalTable9(p, cabId, index, ip, port), "ulg-reply id=9 flag=1 (terminal table)"));
+                return outs;
             }
             case 22:
             {

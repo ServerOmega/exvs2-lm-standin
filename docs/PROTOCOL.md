@@ -314,6 +314,17 @@ cab's raw copy. A newcomer learns the earlier cabs only from those probe answers
 the relay, so in the live 4-cab test (14:16 PT) cab 1 listed 2-4, cab 2 listed 3-4, cab 3 listed 4 and cab 4 nobody.
 The stand-in now sets that byte to 1 in its probe answers; the kept copy and the relay stay as the cab sent them.
 
+**Why the same team-list pattern came back on 2026-11-25 at 15:13 PT (3e8fac1 Client).** The Client's
+`data/client.json` had `bootSettings: null` after a data copy (Saving the LM settings form can also drop
+`peerSync`), so the mesh — and the flag-byte fix — was off. The 9r stayed the one-cab template, and the
+newcomer was not given earlier cabs in the ctl 13 list or as probe answers. The stand-in still relayed
+id 3 (LGAddTarget) for each new cab to the cabs already running, which is why cab 1 listed 2-4, cab 2
+listed 3-4, cab 3 listed 4 and cab 4 listed nobody. The official LM also only relays id 3 for the newcomer,
+but it also fills the newcomer's 9r and answers its probes. The stand-in now always tracks listed cabs
+and, on ULG 9, also sends the newcomer id 3 for every cab already listed, in join order, even when
+peerSync is off. The 9r, ctl 13 peer list and clock mesh still require peerSync (the multi-cab 9r
+without the mesh black-screened cabs 2-4).
+
 **Not seen yet:** in-store matching itself (battleMode 1-6: ULG 7, 13, 14, 30). Every capture so far is online
 (battleMode 0); the built-in LM does not answer those calls.
 

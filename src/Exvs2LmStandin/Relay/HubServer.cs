@@ -418,8 +418,8 @@ public sealed class HubServer : IAsyncDisposable
         public List<HeldSeat> Held { get; } = new();
         /// <summary>Seats in use: live cabs plus seats held for dropped relays.</summary>
         public int Used => Cabs.Count + Held.Count;
-        /// <summary>[2026-11-24] Shared LM: one terminal list for every relay's cabs (peer sync). Null = off.</summary>
-        public Exvs2LmStandin.Lm.LmTerminalHub? Terminals { get; } = LmApplication.NewTerminalsFor(def.LmSettings);
+        /// <summary>[2026-11-24] Shared LM: one terminal list for every relay's cabs (id 3 snapshots always; live 9r / clock mesh only with peerSync).</summary>
+        public Exvs2LmStandin.Lm.LmTerminalHub Terminals { get; } = LmApplication.NewTrackingHub();
     }
 
     private void Prune(LmRuntime lm) => lm.Held.RemoveAll(h => h.UntilMs <= NowMs); // under lm.Gate
@@ -779,8 +779,8 @@ public sealed class HubServer : IAsyncDisposable
             var mine = lm.Held.FirstOrDefault(h => SameRelay(h, s) && h.Matches(addr, m.Port));
             var prev = replaced.FirstOrDefault(c => c.Ip.Equals(addr) && c.Port == m.Port);
             var since = mine?.SinceUtc ?? prev?.SinceUtc;
-            var terminals = shared ? lm.Terminals : (s.Terminals ??= LmApplication.NewTerminalsFor(lm.Def.LmSettings));
-            cab = new HubCab(m.Key, addr, m.Port, new LmApplication(s.LanIp, 48000, lm.Def.Serial ?? _o.Serial, _o.Now, lm.Def.LmSettings, terminals), s, since);
+            var terminals = shared ? lm.Terminals : (s.Terminals ??= LmApplication.NewTrackingHub());
+            cab = new HubCab(m.Key, addr, m.Port, new LmApplication(s.LanIp, 48000, lm.Def.Serial ?? _o.Serial, _o.Now, lm.Def.LmSettings ?? new Exvs2LmStandin.Lm.LmBootSettings { PeerSync = false }, terminals), s, since);
             if (prev is not null) cab.Seat = prev.Seat; // keeps the seat it said, until it says another
             sameAs = prev?.Key;
 
