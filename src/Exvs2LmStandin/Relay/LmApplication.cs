@@ -21,19 +21,20 @@ public sealed class LmApplication
     /// <param name="lmAddress">The LM address the cab sees: the relay's LAN IP, never the hub's.</param>
     /// <param name="bootSettings">Operator settings sent in the boot info (null = the captured template).</param>
     /// <param name="terminals">[2026-11-24] The terminal list shared by the cabs that hear each other (live 9r always;
-    /// mesh when peerSync is on). Null = a new presence-only list. Pass <see cref="NewTerminalsFor"/>'s result to share one list.</param>
+    /// only with peerSync on). Null = off (the one-cab replies). Pass <see cref="NewTerminalsFor"/>'s result.</param>
     public LmApplication(IPAddress lmAddress, ushort lmSessionPort = 48000, string? serial = null, Func<DateTimeOffset>? now = null, LmBootSettings? bootSettings = null, LmTerminalHub? terminals = null)
         => _responder = new LmBootResponder(lmAddress, lmSessionPort, serial, now)
         {
             BootSettings = bootSettings is { IsEmpty: false } ? bootSettings : null,
-            Terminals = terminals ?? LmTerminalHub.ForPresence(bootSettings),
+            // [2026-11-25 fix] The list only with the mesh on; off = the da595d9 one-cab replies (Terminals null).
             // Tests that pass a hub and no settings want the mesh. Hosts always pass settings, so default stays off.
+            Terminals = (bootSettings is null ? terminals is not null : LmBootSettings.PeerSyncFor(bootSettings)) ? terminals : null,
             PeerSync = bootSettings is null ? terminals is not null : LmBootSettings.PeerSyncFor(bootSettings),
-            LanMatching = LmBootSettings.LanMatchingFor(bootSettings),
+            LanMatching = terminals is not null && LmBootSettings.LanMatchingFor(bootSettings),
         };
 
-    /// <summary>A shared terminal list used to build the live 9r table. Always created, including when the peer-sync mesh is off.</summary>
-    public static LmTerminalHub NewTerminalsFor(LmBootSettings? s) => LmTerminalHub.ForPresence(s);
+    /// <summary>A new shared terminal list when <paramref name="s"/> has the peer-sync mesh on, else null (the one-cab replies).</summary>
+    public static LmTerminalHub? NewTerminalsFor(LmBootSettings? s) => LmTerminalHub.For(s);
 
     public uint LmId => _responder.LmId;
     /// <summary>The cab's terminal id once it said it (hello, ctl 13, ULG 9); 0 before.</summary>

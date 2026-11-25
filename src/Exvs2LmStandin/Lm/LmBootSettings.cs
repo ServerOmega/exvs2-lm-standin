@@ -27,7 +27,7 @@ public sealed class LmBootSettings
     /// <summary>[2026-11-24, GAPS G1/G2/G4] Store terminal mesh like the official LM: the peer list to every cab on each
     /// join (ctl 13), cab-left notices (ctl 0 +16 0x20e340) and the clock mesh when lanMatching is on. Null/false = off
     /// (default since 2026-11-25: the mesh caused black screens on some stores). The live terminal table (9r: one slot
-    /// per connected cab) is always sent, even with this off. Sends no bytes of its own into 10r/9r settings.</summary>
+    /// per connected cab) is sent only with this on; off sends the one-cab 9r template like da595d9. Sends no bytes of its own into 10r/9r settings.</summary>
     public bool? PeerSync { get; set; }
 
     /// <summary>[2026-11-24, GAPS G5/M1] In-store (LAN) matching support, EXPERIMENTAL. Null/false = off (exactly the

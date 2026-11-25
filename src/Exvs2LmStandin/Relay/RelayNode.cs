@@ -658,9 +658,9 @@ public sealed class RelayNode : IAsyncDisposable
     /// </summary>
     private void NotifyLinkLost(RelayCab cab, List<TunnelMessage> toHub)
     {
-        // Always drop the quiet cab from the 9r table. The cab-left notice stays mesh-only (peerSync on).
-        var lost = cab.Local.LinkLost();
-        if (!LmBootSettings.PeerSyncFor(_o.LmSettings)) return;
+        // [2026-11-25 fix] Mesh only (peerSync on): with it off there is no shared list and no cab-left notice.
+        if (_localTerminals is null || !LmBootSettings.PeerSyncFor(_o.LmSettings)) return;
+        var lost = cab.Local.LinkLost(); // the local list, when the built-in LM had it
         var id = cab.Local.CabId != 0 ? cab.Local.CabId : cab.TerminalId;
         if (cab.ExitSaid || id == 0) return;
         var o = lost ?? new LmOutbound(0, LmBootResponder.LeaveNotice(id), "control-relay type=0 (cab left: link lost)", ToOthers: true);

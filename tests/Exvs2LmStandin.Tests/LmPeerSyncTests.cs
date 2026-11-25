@@ -314,9 +314,9 @@ public class LmPeerSyncTests
         Assert.False(LmBootSettings.PeerSyncFor(null));
         Assert.False(LmBootSettings.LanMatchingFor(null));
         Assert.Null(LmTerminalHub.For(null));
-        Assert.NotNull(LmTerminalHub.ForPresence(null));
         Assert.Null(LmTerminalHub.For(new LmBootSettings { PeerSync = false }));
-        Assert.NotNull(LmTerminalHub.ForPresence(new LmBootSettings { PeerSync = false }));
+        Assert.Null(LmApplication.NewTerminalsFor(new LmBootSettings { PeerSync = false }));
+        Assert.NotNull(LmApplication.NewTerminalsFor(new LmBootSettings { PeerSync = true }));
         Assert.False(LmBootSettings.LanMatchingFor(new LmBootSettings { LanMatching = true, PeerSync = false }));
         Assert.Contains(new LmBootSettings { LanMatching = true, PeerSync = false }.Validate(), e => e.Contains("lanMatching"));
         var s = new LmBootSettings { LanMatching = true };
@@ -366,55 +366,88 @@ public class LmPeerSyncTests
         Assert.Contains(on.Handle(0, Ctl(13, A), out _, out _), o => o.ToOthers);
     }
 
-    // ---------- presence 9r with the mesh off (2026-11-25) ----------
+    // ---------- peerSync off = the da595d9 one-cab replies (2026-11-25 13:15 PT black-screen fix) ----------
 
     const uint D = 0x99026444; // fake terminal id, seat 4
 
     static uint[] Table9Ids(byte[] t) =>
         new[] { U(t, 16), U(t, 16 + 204), U(t, 16 + 408), U(t, 16 + 612) }.Where(id => id != 0).ToArray();
 
-    [Fact]
-    public void Off_four_cabs_re_registering_in_the_same_second_each_see_every_other()
+    /// <summary>The one-cab 9r template exactly as the da595d9 stand-in sent it (a responder with no terminal list).</summary>
+    static byte[] Template9(uint id, uint index)
     {
-        // 12:16 PT: four cabs left test within two seconds; with the old one-cab 9r the last one
-        // out saw nobody. Presence list + AddTarget, mesh still off.
-        var hub = new LmTerminalHub();
-        LmBootResponder R() => new(LmIp, now: () => Now) { Terminals = hub, PeerSync = false };
-        var r1 = R(); var r4 = R(); var r2 = R(); var r3 = R();
-        var order = new (LmBootResponder R, uint Id, uint Index)[] { (r1, A, 0), (r4, D, 3), (r2, B, 1), (r3, C, 2) };
-        byte[]? lastFirst9 = null;
-        foreach (var (r, id, index) in order)
-        {
-            var ctl = r.OnControl(Ctl(13, id));
-            Assert.Equal(3, ctl.Count);
-            Assert.All(ctl, o => Assert.False(o.ToOthers)); // no ctl-13 mesh
-            var ulg = r.OnUlg(Terminal9(id, index));
-            if (hub.Ids().Count > 1)
-                Assert.Contains(ulg, o => o.ToOthers && Id(o.Payload) == 3); // AddTarget to the cabs already in
-            lastFirst9 = ulg.Single(o => Id(o.Payload) == 9).Payload;
-        }
-        Assert.Equal(new[] { A, D, B, C }, Table9Ids(lastFirst9!)); // cab 3's first 9r already has everyone
-        foreach (var (r, id, index) in order)
-        {
-            var again = r.OnUlg(Terminal9(id, index)).Single(o => Id(o.Payload) == 9).Payload;
-            Assert.Equal(new[] { A, D, B, C }, Table9Ids(again)); // a re-register replaces the slot, it does not wipe the list
-        }
-        Assert.Equal(new[] { A, D, B, C }, hub.Ids());
+        var lone = new LmBootResponder(LmIp, now: () => Now);
+        lone.OnControl(Ctl(13, id));
+        return lone.OnUlg(Terminal9(id, index)).Single(o => Id(o.Payload) == 9).Payload;
+    }
+
+    static IReadOnlyList<LmOutbound> Boot(LmApplication app, uint id, uint index)
+    {
+        app.Handle(0, Ctl(13, id), out _, out _);
+        return app.Handle(2, Terminal9(id, index), out _, out _);
     }
 
     [Fact]
-    public void Off_table9_with_presence_lists_every_connected_cab_and_skips_ctl13_mesh()
+    public void Off_second_cab_registration_reply_equals_the_one_cab_template()
     {
-        var hub = new LmTerminalHub();
-        var a = new LmBootResponder(LmIp, now: () => Now) { Terminals = hub, PeerSync = false };
-        var b = new LmBootResponder(LmIp, now: () => Now) { Terminals = hub, PeerSync = false };
-        a.OnControl(Ctl(13, A));
-        a.OnUlg(Terminal9(A, 0));
-        var ctl = b.OnControl(Ctl(13, B));
+        // Host path (RelayNode / Client built-in LM): settings with peerSync false, the shared list from NewTerminalsFor.
+        var off = new LmBootSettings { PeerSync = false };
+        var shared = LmApplication.NewTerminalsFor(off);
+        Assert.Null(shared);
+        var a = new LmApplication(LmIp, now: () => Now, bootSettings: off, terminals: shared);
+        var b = new LmApplication(LmIp, now: () => Now, bootSettings: off, terminals: shared);
+        Boot(a, A, 0);
+        var ctl = b.Handle(0, Ctl(13, B), out _, out _);
         Assert.Equal(3, ctl.Count);
-        Assert.All(ctl, o => Assert.False(o.ToOthers));
-        var t = b.OnUlg(Terminal9(B, 1)).Single(o => Id(o.Payload) == 9).Payload;
+        Assert.All(ctl, o => Assert.False(o.ToOthers)); // no ctl-13 mesh
+        var t = b.Handle(2, Terminal9(B, 1), out _, out _).Single(o => Id(o.Payload) == 9).Payload;
+        Assert.Equal(Template9(B, 1), t);
+        Assert.Equal(B, U(t, 16)); // slot 0 is the requester only (the template's other words are its own)
+    }
+
+    [Fact]
+    public void Off_even_with_a_list_attached_four_cabs_each_get_the_one_cab_template_and_no_cab_left_notice()
+    {
+        // Defence in depth: a hub passed in with peerSync false must not change any reply.
+        var hub = new LmTerminalHub();
+        LmBootResponder R() => new(LmIp, now: () => Now) { Terminals = hub, PeerSync = false };
+        var order = new (LmBootResponder R, uint Id, uint Index)[] { (R(), A, 0), (R(), D, 3), (R(), B, 1), (R(), C, 2) };
+        foreach (var (r, id, index) in order)
+        {
+            Assert.All(r.OnControl(Ctl(13, id)), o => Assert.False(o.ToOthers));
+            var t = r.OnUlg(Terminal9(id, index)).Single(o => Id(o.Payload) == 9).Payload;
+            Assert.Equal(Template9(id, index), t);
+        }
+        Assert.Empty(hub.Ids());
+        Assert.All(order, x => Assert.Null(x.R.LinkLost()));
+        var exit = order[0].R.OnControl(Ctl(3, A, idAt: 24));
+        Assert.All(exit, o => Assert.False(o.ToOthers));
+        Assert.Equal(0x27Eu, U(exit[0].Payload, 12)); // the legacy exit notice, as da595d9
+    }
+
+    [Fact]
+    public void Off_with_no_settings_object_at_all_is_the_one_cab_template()
+    {
+        var a = new LmApplication(LmIp, now: () => Now);
+        var b = new LmApplication(LmIp, now: () => Now);
+        Boot(a, A, 0);
+        var t = Boot(b, B, 1).Single(o => Id(o.Payload) == 9).Payload;
+        Assert.Equal(Template9(B, 1), t);
+    }
+
+    [Fact]
+    public void On_second_cab_registration_reply_lists_every_connected_cab()
+    {
+        var on = new LmBootSettings { PeerSync = true };
+        var shared = LmApplication.NewTerminalsFor(on);
+        Assert.NotNull(shared);
+        var a = new LmApplication(LmIp, now: () => Now, bootSettings: on, terminals: shared);
+        var b = new LmApplication(LmIp, now: () => Now, bootSettings: on, terminals: shared);
+        Boot(a, A, 0);
+        Assert.Contains(b.Handle(0, Ctl(13, B), out _, out _), o => o.ToOthers); // ctl-13 mesh
+        var t = b.Handle(2, Terminal9(B, 1), out _, out _).Single(o => Id(o.Payload) == 9).Payload;
         Assert.Equal(new[] { A, B }, Table9Ids(t));
+        Assert.NotEqual(Template9(B, 1), t);
     }
 
 }
