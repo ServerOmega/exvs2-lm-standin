@@ -16,7 +16,7 @@ public sealed record LmOutbound(byte Kind, byte[] Payload, string Why, int Delay
 /// cab ULG 10 / 16 / 17 / 9 -> 10r (1136 B), 16r (640 B), 17r (32 B), push 3 (240 B), 9r (3688 B)
 /// cab kind 4 clock x2      -> kind 4 40 B (cab target), kind 4 128 B (LM target)
 /// cab ULG 22               -> 22r (88 B), then ~4.6 s later push ULG 15 (456 B)
-/// cab ULG 8 (state)        -> 4 + 31 (state 10: 31 only)
+/// cab ULG 8 (state)        -> 4 + 31 (state 10: 31 only; 2->2, 11->3, 6->11, 8->6, 5->10, others echoed)
 /// cab ULG 12               -> 6 (echo) + 31
 /// </code>
 /// Replies end with the request's last 8 bytes (the LM echoes them). Large payloads go out as c0 fragments.
@@ -195,10 +195,23 @@ public sealed class LmBootResponder
                 U32(r, 16, 0x006D6A80);
                 p.AsSpan(24, 4).CopyTo(r.AsSpan(24));
                 r[29] = p.Length > 29 ? p[29] : (byte)0;
+                // Official LM through the pass-through (2026-11-24, 4 cabs, time rental; EXV-22): the cab's +32 is echoed
+                // (0/1 around entry and results), and the spread state is the LM's own code, not an echo:
+                // 2->2, 11->3, 6->11, 8 (in match)->6, 5 (after results)->10 with +36/+40 cleared. The built-in LM used
+                // to answer 8 with 11 and echo 5; with those, the cabs' names went blank on the next time-rental match.
+                if (p.Length > 32) r[32] = p[32];
                 switch (state)
                 {
                     case 11: r[28] = 3; U32(r, 40, 0x1B7D9510); break;
-                    case 6: case 8: r[28] = 11; U32(r, 36, LmId); U32(r, 40, 0xFFFFFFFF); break;
+                    case 6: r[28] = 11; U32(r, 36, LmId); U32(r, 40, 0xFFFFFFFF); break;
+                    case 8: r[28] = 6; U32(r, 36, LmId); U32(r, 40, 0xFFFFFFFF); break;
+                    case 5:
+                    {
+                        r[28] = 10; r[32] = 0;
+                        var sub = p.Length > 40 ? R32(p, 36) : 0;
+                        U32(r, 36, sub); U32(r, 40, sub != 0 ? 1u : 0u);
+                        break;
+                    }
                     default: r[28] = state; U32(r, 40, 0xFFFFFFFF); break;
                 }
 
