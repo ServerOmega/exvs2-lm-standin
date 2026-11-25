@@ -309,12 +309,14 @@ public class LmPeerSyncTests
     // ---------- settings ----------
 
     [Fact]
-    public void Settings_default_peer_sync_on_lan_matching_off()
+    public void Settings_default_peer_sync_off_lan_matching_off()
     {
-        Assert.True(LmBootSettings.PeerSyncFor(null));
+        Assert.False(LmBootSettings.PeerSyncFor(null));
         Assert.False(LmBootSettings.LanMatchingFor(null));
-        Assert.NotNull(LmTerminalHub.For(null));
+        Assert.Null(LmTerminalHub.For(null));
+        Assert.NotNull(LmTerminalHub.ForPresence(null));
         Assert.Null(LmTerminalHub.For(new LmBootSettings { PeerSync = false }));
+        Assert.NotNull(LmTerminalHub.ForPresence(new LmBootSettings { PeerSync = false }));
         Assert.False(LmBootSettings.LanMatchingFor(new LmBootSettings { LanMatching = true, PeerSync = false }));
         Assert.Contains(new LmBootSettings { LanMatching = true, PeerSync = false }.Validate(), e => e.Contains("lanMatching"));
         var s = new LmBootSettings { LanMatching = true };
@@ -331,7 +333,8 @@ public class LmPeerSyncTests
     {
         var c = new StandinConfig();
         Assert.Empty(CommandLine.Apply(c, new[] { "--lm-peer-sync", "off", "--lan-matching", "on" }));
-        Assert.False(c.LmSettings!.PeerSync);
+        Assert.False(c.LmSettings!.PeerSync); // --lm-peer-sync off stores explicit false
+        Assert.False(LmBootSettings.PeerSyncFor(c.LmSettings));
         Assert.True(c.LmSettings.LanMatching);
         Assert.True(CommandLine.Overrides(new[] { "--lan-matching", "on" }, "lmSettings"));
         Assert.Contains(CommandLine.Apply(new StandinConfig(), new[] { "--lan-matching", "maybe" }), e => e.Contains("on or off"));
@@ -362,4 +365,56 @@ public class LmPeerSyncTests
         var on = new LmApplication(LmIp, terminals: new LmTerminalHub());
         Assert.Contains(on.Handle(0, Ctl(13, A), out _, out _), o => o.ToOthers);
     }
+
+    // ---------- presence 9r with the mesh off (2026-11-25) ----------
+
+    const uint D = 0x99026444; // fake terminal id, seat 4
+
+    static uint[] Table9Ids(byte[] t) =>
+        new[] { U(t, 16), U(t, 16 + 204), U(t, 16 + 408), U(t, 16 + 612) }.Where(id => id != 0).ToArray();
+
+    [Fact]
+    public void Off_four_cabs_re_registering_in_the_same_second_each_see_every_other()
+    {
+        // 12:16 PT: four cabs left test within two seconds; with the old one-cab 9r the last one
+        // out saw nobody. Presence list + AddTarget, mesh still off.
+        var hub = new LmTerminalHub();
+        LmBootResponder R() => new(LmIp, now: () => Now) { Terminals = hub, PeerSync = false };
+        var r1 = R(); var r4 = R(); var r2 = R(); var r3 = R();
+        var order = new (LmBootResponder R, uint Id, uint Index)[] { (r1, A, 0), (r4, D, 3), (r2, B, 1), (r3, C, 2) };
+        byte[]? lastFirst9 = null;
+        foreach (var (r, id, index) in order)
+        {
+            var ctl = r.OnControl(Ctl(13, id));
+            Assert.Equal(3, ctl.Count);
+            Assert.All(ctl, o => Assert.False(o.ToOthers)); // no ctl-13 mesh
+            var ulg = r.OnUlg(Terminal9(id, index));
+            if (hub.Ids().Count > 1)
+                Assert.Contains(ulg, o => o.ToOthers && Id(o.Payload) == 3); // AddTarget to the cabs already in
+            lastFirst9 = ulg.Single(o => Id(o.Payload) == 9).Payload;
+        }
+        Assert.Equal(new[] { A, D, B, C }, Table9Ids(lastFirst9!)); // cab 3's first 9r already has everyone
+        foreach (var (r, id, index) in order)
+        {
+            var again = r.OnUlg(Terminal9(id, index)).Single(o => Id(o.Payload) == 9).Payload;
+            Assert.Equal(new[] { A, D, B, C }, Table9Ids(again)); // a re-register replaces the slot, it does not wipe the list
+        }
+        Assert.Equal(new[] { A, D, B, C }, hub.Ids());
+    }
+
+    [Fact]
+    public void Off_table9_with_presence_lists_every_connected_cab_and_skips_ctl13_mesh()
+    {
+        var hub = new LmTerminalHub();
+        var a = new LmBootResponder(LmIp, now: () => Now) { Terminals = hub, PeerSync = false };
+        var b = new LmBootResponder(LmIp, now: () => Now) { Terminals = hub, PeerSync = false };
+        a.OnControl(Ctl(13, A));
+        a.OnUlg(Terminal9(A, 0));
+        var ctl = b.OnControl(Ctl(13, B));
+        Assert.Equal(3, ctl.Count);
+        Assert.All(ctl, o => Assert.False(o.ToOthers));
+        var t = b.OnUlg(Terminal9(B, 1)).Single(o => Id(o.Payload) == 9).Payload;
+        Assert.Equal(new[] { A, B }, Table9Ids(t));
+    }
+
 }

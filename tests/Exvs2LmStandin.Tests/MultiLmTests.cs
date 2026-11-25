@@ -306,12 +306,16 @@ public partial class MultiLmEndToEndTests
     /// <summary>A fresh 127.0.0.x per test so tests in parallel never share a cab address.</summary>
     static string NextIp() => $"127.0.{Interlocked.Increment(ref _ipBase)}.";
 
-    static LmCatalog Catalog(LmSharing casualSharing = LmSharing.Isolated, int casualMax = 16, SeatConflictPolicy conflict = SeatConflictPolicy.Keep) => new(new[]
+    static LmCatalog Catalog(LmSharing casualSharing = LmSharing.Isolated, int casualMax = 16, SeatConflictPolicy conflict = SeatConflictPolicy.Keep, bool peerSync = false)
     {
-        new LmDefinition { Id = "main", Name = "Main" },
-        new LmDefinition { Id = "casual", Name = "Casuals", Description = "anyone", MaxCabs = casualMax, Sharing = casualSharing, SeatConflict = conflict },
-        new LmDefinition { Id = "friends", Name = "Friends", Public = false, JoinCode = "let-me-in-42" },
-    });
+        var settings = peerSync ? new Exvs2LmStandin.Lm.LmBootSettings { PeerSync = true } : null;
+        return new(new[]
+        {
+            new LmDefinition { Id = "main", Name = "Main", LmSettings = settings },
+            new LmDefinition { Id = "casual", Name = "Casuals", Description = "anyone", MaxCabs = casualMax, Sharing = casualSharing, SeatConflict = conflict, LmSettings = settings },
+            new LmDefinition { Id = "friends", Name = "Friends", Public = false, JoinCode = "let-me-in-42", LmSettings = settings },
+        });
+    }
 
     sealed class Rig : IAsyncDisposable
     {
@@ -337,7 +341,7 @@ public partial class MultiLmEndToEndTests
         public bool Logged(string part) { lock (Log) return Log.Any(l => l.Contains(part)); }
         public string All() { lock (Log) return string.Join("\n", Log); }
 
-        public async Task<RelayNode> Relay(string lanIp, string? lm = null, string? code = null, string id = "home-a", bool waitJoin = true, SeatConflictPolicy seat = SeatConflictPolicy.Keep, int retryMs = 60_000, int joinWaitMs = 5000, string? from = null, int? idleSeconds = null, int? deadAfterMs = null, int? idleHoldMs = null)
+        public async Task<RelayNode> Relay(string lanIp, string? lm = null, string? code = null, string id = "home-a", bool waitJoin = true, SeatConflictPolicy seat = SeatConflictPolicy.Keep, int retryMs = 60_000, int joinWaitMs = 5000, string? from = null, int? idleSeconds = null, int? deadAfterMs = null, int? idleHoldMs = null, bool peerSync = false)
         {
             var r = new RelayNode(new RelayOptions
             {
@@ -346,6 +350,7 @@ public partial class MultiLmEndToEndTests
                 SessionPort = 0, Discovery = false, Lm = lm, LmCode = code, JoinRetryMs = retryMs, SeatConflict = seat,
                 IdleSeconds = idleSeconds ?? RelayDefaults.IdleSeconds, DeadAfterMs = deadAfterMs ?? RelayDefaults.DeadAfterMs,
                 IdleHoldMs = idleHoldMs ?? RelayDefaults.SeatHoldMs,
+                LmSettings = peerSync ? new Exvs2LmStandin.Lm.LmBootSettings { PeerSync = true } : null,
                 // Tests expect a fast reconnect; production defaults are 10 s .. 5 min.
                 HubRetryMinMs = 200, HubRetryMaxMs = 1000, HubRetryJitter = 0,
                 Info = L, Warn = L, Debug = L,

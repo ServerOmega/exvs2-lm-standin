@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Fix: uneven in-store team lists after a test-menu reset (peerSync off).** The 9r terminal table is always built
+  from the cabs currently connected, even when `lmSettings.peerSync` is off. A re-register replaces that cab's slot
+  instead of sending a one-cab table that wiped peers already learned via AddTarget. Four cabs leaving test in the
+  same second each see the others. The official-LM mesh (ctl 13 to every cab, cab-left notices, clock mesh) stays
+  behind `peerSync`, and **peerSync now defaults to off** (it caused black screens when it was the default).
+- **Free play implies time rental off.** If a group has `freePlay: 1` and no `timeRental` value, the boot info now
+  also writes `timeRental: 0`, so a test-menu reset does not offer "resume the interrupted time rental" and skip the
+  card login. An explicit `timeRental` always wins (EXV-22).
+
+
 - **Fix (EXV-22): names blank on the next time-rental match with the built-in LM.** The cab state (ULG 8) answers now
   follow the official LM, recorded through the pass-through on 2026-11-24 (4 cabs, time rental, names kept): in-match
   state 8 is spread to every cab as state 6 (was 11), state 5 after results as 10 with +36/+40 cleared (was echoed

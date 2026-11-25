@@ -24,10 +24,10 @@ public sealed class LmBootSettings
     /// Offsets 28-384 are mirrored into 9r (+204) because 9r carries the same bytes there.</summary>
     public List<LmRawPatch>? Raw { get; set; }
 
-    /// <summary>[2026-11-24, GAPS G1/G2/G4] Store terminal sync like the official LM: the peer list to every cab on each
-    /// join (ctl 13), a live terminal table (9r: one slot per connected cab with its card entry) and the cab-left notice
-    /// (ctl 0 +16 0x20e340) to the other cabs. Null = on; false = the old behaviour (requester-only list, fixed table,
-    /// no notice to other cabs). Sends no bytes of its own into 10r/9r settings.</summary>
+    /// <summary>[2026-11-24, GAPS G1/G2/G4] Store terminal mesh like the official LM: the peer list to every cab on each
+    /// join (ctl 13), cab-left notices (ctl 0 +16 0x20e340) and the clock mesh when lanMatching is on. Null/false = off
+    /// (default since 2026-11-25: the mesh caused black screens on some stores). The live terminal table (9r: one slot
+    /// per connected cab) is always sent, even with this off. Sends no bytes of its own into 10r/9r settings.</summary>
     public bool? PeerSync { get; set; }
 
     /// <summary>[2026-11-24, GAPS G5/M1] In-store (LAN) matching support, EXPERIMENTAL. Null/false = off (exactly the
@@ -36,11 +36,11 @@ public sealed class LmBootSettings
     /// groups[0].battleMode 1-6. Needs <see cref="PeerSync"/> (the mesh uses the terminal list).</summary>
     public bool? LanMatching { get; set; }
 
-    [JsonIgnore] public bool PeerSyncOn => PeerSync != false;
+    [JsonIgnore] public bool PeerSyncOn => PeerSync == true;
     [JsonIgnore] public bool LanMatchingOn => LanMatching == true && PeerSyncOn;
 
-    /// <summary>Peer sync for an optional settings object (null settings = defaults: on).</summary>
-    public static bool PeerSyncFor(LmBootSettings? s) => s?.PeerSyncOn ?? true;
+    /// <summary>Peer sync mesh for an optional settings object (null settings = default off).</summary>
+    public static bool PeerSyncFor(LmBootSettings? s) => s?.PeerSync == true;
     public static bool LanMatchingFor(LmBootSettings? s) => s?.LanMatchingOn ?? false;
 
     // ---------- wire layout (docs/PROTOCOL.md §5) ----------
@@ -136,7 +136,10 @@ public sealed class LmBootSettings
             if (g.CpuMode is int c) yield return (baseOff + GroupCpuMode, c, $"groups[{i}].cpuMode");
             if (g.TrainingMode is int d) yield return (baseOff + GroupTrainingMode, d, $"groups[{i}].trainingMode");
             if (g.FreePlay is int f) yield return (baseOff + GroupFreePlay, f, $"groups[{i}].freePlay");
+            // Free play and the template's time-rental-on default cannot both stand: a test-menu reset would
+            // resume the rental without a card login. An explicit timeRental value always wins (EXV-22).
             if (g.TimeRental is int tr) yield return (baseOff + GroupTimeRental, tr, $"groups[{i}].timeRental");
+            else if (g.FreePlay == 1) yield return (baseOff + GroupTimeRental, 0, $"groups[{i}].timeRental");
         }
         foreach (var r in Raw ?? new()) yield return (r.Offset, r.Value, $"raw@{r.Offset} (unverified)");
     }
