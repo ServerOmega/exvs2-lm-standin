@@ -17,7 +17,9 @@ public sealed record LmOutbound(byte Kind, byte[] Payload, string Why, int Delay
 /// cab kind 4 clock x2      -> kind 4 40 B (cab target), kind 4 128 B (LM target)
 /// cab ULG 22               -> 22r (88 B), then ~4.6 s later push ULG 15 (456 B)
 /// cab ULG 8 (state)        -> 4 + 31 (state 10: 31 only; 2->2, 11->3, 6->11, 8->6, 5->10, others echoed)
-/// cab ULG 12               -> 6 (echo) + 31
+/// cab ULG 12               -> 6 (echo, also spread to every other cab) + 31
+/// cab ULG 27 / 29 (live)   -> 31 (+12 = 1 for 27, 0 for 29); the 28 broadcast is not built yet (GAPS-20261124 G7)
+/// Every 31 return ends with the request's last 8 bytes (the cab matches the return to its call by them).
 /// </code>
 /// Replies end with the request's last 8 bytes (the LM echoes them). Large payloads go out as c0 fragments.
 /// </summary>
@@ -189,7 +191,7 @@ public sealed class LmBootResponder
             case 8:
             {
                 var state = p.Length > 28 ? p[28] : (byte)0;
-                var ack = Header(32, 31, 1);
+                var ack = Return31(p);
                 if (state == 10) return new[] { new LmOutbound(2, ack, "ulg-reply id=31 flag=1 (state 10)") };
                 var r = Header(56, 4, 0);
                 U32(r, 16, 0x006D6A80);
@@ -243,11 +245,36 @@ public sealed class LmBootResponder
                 U16(r, 4, 6);
                 U32(r, 12, 0x1D8);
                 U32(r, 16, 0x006D6EE0);
-                return new[] { new LmOutbound(2, r, "ulg-reply id=6 (entry prepare echo)"), new LmOutbound(2, Header(32, 31, 1), "ulg-reply id=31 flag=1") };
+                // Official LM via the pass-through (2026-11-24): id 6 (LGSpreadPrepare) goes to every cab, not only the
+                // requester, like ids 3/4/5; the other cabs got nothing from the built-in LM.
+                return new[]
+                {
+                    new LmOutbound(2, r, "ulg-reply id=6 (entry prepare echo)"),
+                    new LmOutbound(2, Return31(p), "ulg-reply id=31 flag=1"),
+                    new LmOutbound(2, (byte[])r.Clone(), "ulg-relay id=6 (spread prepare)", ToOthers: true),
+                };
             }
+            case 27:
+            case 29:
+                // LGLiveRecvCheck / LGLiveAddInfo (one cab per match, at loading). The official LM returns a 31 for each
+                // (+12 = 1 for 27, 0 for 29) and broadcasts id 28 to every cab; the built-in LM left both unanswered.
+                {
+                    var r = Return31(p);
+                    if (id == 27) U32(r, 12, 1);
+                    return new[] { new LmOutbound(2, r, $"ulg-reply id=31 flag=1 (live {id})") };
+                }
             default:
                 return Array.Empty<LmOutbound>();
         }
+    }
+
+    /// <summary>The 32 B return (id 31 flag 1) the official LM sends for calls without a value: zeros, then the
+    /// request's last 8 bytes, which the cab uses to match the return to its call.</summary>
+    public static byte[] Return31(byte[] request)
+    {
+        var r = Header(32, 31, 1);
+        EchoTail(r, request);
+        return r;
     }
 
     public static byte[] EntryCard5(byte[] request)
