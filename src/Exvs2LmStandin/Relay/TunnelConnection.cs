@@ -20,6 +20,13 @@ public sealed class TunnelAuthException(string message) : Exception(message);
 public sealed class TunnelConnection : IAsyncDisposable
 {
     public const int MaxFrame = 1 << 20;
+    /// <summary>[2026-11-24 security audit H2] Largest frame before the handshake is done (no keys yet). The biggest real
+    /// one is the card proof (pass of at most <see cref="CardSignin.MaxPassChars"/> + card key + signature, about 2.3 KiB),
+    /// so an unauthenticated peer can no longer make the hub hold 1 MiB per connection.</summary>
+    public const int MaxHandshakeFrame = 8 * 1024;
+    /// <summary>[2026-11-24 security audit H2] Bodies above this are read in growing pieces: memory follows the bytes that
+    /// actually arrived, not the length a peer announced.</summary>
+    internal const int ReadChunk = 64 * 1024;
     public const byte Version = 1;
     private static readonly byte[] ClientMagic = "EXLR"u8.ToArray();
     private static readonly byte[] ServerMagic = "EXLH"u8.ToArray();
@@ -264,10 +271,25 @@ public sealed class TunnelConnection : IAsyncDisposable
         var len = new byte[4];
         if (!await ReadExactAsync(len, ct)) return null;
         var n = BinaryPrimitives.ReadInt32LittleEndian(len);
-        if (n < 0 || n > MaxFrame) throw new InvalidDataException("tunnel frame too large");
-        var body = new byte[n];
-        if (!await ReadExactAsync(body, ct)) throw new EndOfStreamException("tunnel closed mid-frame");
-        return body;
+        var max = _recv is null ? MaxHandshakeFrame : MaxFrame;
+        if (n < 0 || n > max) throw new InvalidDataException(_recv is null ? "handshake frame too large" : "tunnel frame too large");
+        if (n <= ReadChunk)
+        {
+            var body = new byte[n];
+            if (!await ReadExactAsync(body, ct)) throw new EndOfStreamException("tunnel closed mid-frame");
+            return body;
+        }
+        // [2026-11-24 security audit H2] delayed allocation: grow as the data comes in
+        var buf = new byte[ReadChunk];
+        var got = 0;
+        while (got < n)
+        {
+            if (got == buf.Length) Array.Resize(ref buf, (int)Math.Min(n, (long)buf.Length * 2));
+            var r = await _stream.ReadAsync(buf.AsMemory(got, buf.Length - got), ct);
+            if (r == 0) throw new EndOfStreamException("tunnel closed mid-frame");
+            got += r;
+        }
+        return buf;
     }
 
     private async Task<bool> ReadExactAsync(byte[] buf, CancellationToken ct)
