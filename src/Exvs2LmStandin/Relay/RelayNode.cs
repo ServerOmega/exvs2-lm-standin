@@ -115,6 +115,10 @@ public sealed class RelayNode : IAsyncDisposable
         /// <summary>The key this cab had before its link reset: told to the hub as down only after the cab
         /// is up again under its new key, so its seat is never free in between.</summary>
         public ushort? StaleKey { get; set; }
+        /// <summary>The cab said Exit &amp; Save (ctl 3) since its last hello: the LM already told the others it left.</summary>
+        public bool ExitSaid { get; set; }
+        /// <summary>Its terminal id from the last hello (+28); 0 before.</summary>
+        public uint TerminalId { get; set; }
     }
 
     /// <summary>CabUp plus the cab's remembered state, for a hub that has not seen it (call under _lock).</summary>
@@ -172,6 +176,7 @@ public sealed class RelayNode : IAsyncDisposable
     {
         if (!string.IsNullOrWhiteSpace(options.TrafficLogDir)) _journal = new LmTrafficJournal(options.TrafficLogDir!);
         _o = options;
+        _localTerminals = LmApplication.NewTerminalsFor(options.LmSettings);
         _discovery = new DiscoveryService(options.LanIp, options.DiscoveryPort, 48000, options.Group) { AllowedCabs = options.AllowedCabs };
         _seats = new Exvs2LmStandin.Session.SeatGuard(options.SeatConflict);
         SeatChanger = new Exvs2LmStandin.Seat.SeatChanger(options.SeatChange,
@@ -527,8 +532,9 @@ public sealed class RelayNode : IAsyncDisposable
                     }
                     _o.Info($"cab {from.Address} is on seat {seatSaid}");
                 }
-                var slot = LmApplication.ResyncSlot(m.Kind, m.Payload);
+                var slot = LmApplication.ResyncSlot(m.Kind, m.Payload, includePrepare: _localTerminals is not null);
                 if (slot >= 0) cab.Last[slot] = (m.Kind, m.Payload);
+                NoteControl(cab, m.Kind, m.Payload);
                 if (_replays is not null && !cab.Refused && Exvs2LmStandin.Replays.ReplayReceiver.IsReplayMessage(m.Kind, m.Payload))
                 {
                     _journal?.FromCab(CabTag(cab), SeatFor(cab.Link.Peer), m.Kind, m.Payload, "replay");
@@ -537,12 +543,19 @@ public sealed class RelayNode : IAsyncDisposable
                 }
                 if (m.Kind == 4 && _o.LocalClock)
                 {
-                    foreach (var o in cab.Local.Handle(m.Kind, m.Payload, out _, out _)) sends.AddRange(cab.Link.Enqueue(o.Kind, o.Payload, Now));
+                    foreach (var o in cab.Local.Handle(m.Kind, m.Payload, out _, out _))
+                    {
+                        // Clock is answered here for every local cab (hub up or not), so its relays go to all of them.
+                        if (o.ToOthers) { RelayToLocalCabs(cab, o, all: true); continue; }
+                        sends.AddRange(cab.Link.Enqueue(o.Kind, o.Payload, Now));
+                    }
                     continue;
                 }
 
                 if (_tunnel is not null && !cab.Refused)
                 {
+                    // The hub answers; the local list still follows joins and exits for the local clock answers.
+                    cab.Local.Observe(m.Kind, m.Payload);
                     if (cab.Unanswered.Count < 64) cab.Unanswered.Add((m.Kind, m.Payload));
                     _journal?.FromCab(CabTag(cab), SeatFor(cab.Link.Peer), m.Kind, m.Payload, "to hub");
                     toHub.Add(TunnelMessage.App(cab.Key, m.Kind, m.Payload));
@@ -573,7 +586,10 @@ public sealed class RelayNode : IAsyncDisposable
         toHub.RemoveAll(t => t.Type == TunnelType.App && t.Key == cab.Key);
     }
 
-    private LmApplication NewLocalApp() => new(_o.LanIp, 48000, bootSettings: _o.LmSettings);
+    private LmApplication NewLocalApp() => new(_o.LanIp, 48000, bootSettings: _o.LmSettings, terminals: _localTerminals);
+
+    /// <summary>[2026-11-24] The local cabs' terminal list for the built-in LM (peer sync; null = off).</summary>
+    private LmTerminalHub? _localTerminals;
 
     /// <summary>Built-in LM answer for one message (call under _lock). Delayed replies are sent later.</summary>
     private List<byte[]> AnswerLocally(RelayCab cab, byte kind, byte[] payload)
@@ -612,12 +628,12 @@ public sealed class RelayNode : IAsyncDisposable
     /// locally (Local mode, or the hub is down) used to drop them, so in-store cabs never heard each other's card
     /// session or card. Only cabs answered here get them: while the hub is up it relays for the cabs it serves.
     /// Call under _lock.</summary>
-    private void RelayToLocalCabs(RelayCab from, LmOutbound o)
+    private void RelayToLocalCabs(RelayCab from, LmOutbound o, bool all = false)
     {
         foreach (var other in _cabs.Values)
         {
             if (ReferenceEquals(other, from) || !other.Link.IsEstablished || !other.Up) continue;
-            if (_tunnel is not null && !other.Refused) continue;
+            if (!all && _tunnel is not null && !other.Refused) continue;
             Interlocked.Increment(ref _localRelays);
             var peer = other.Link.Peer;
             var parts = other.Link.Enqueue(o.Kind, (byte[])o.Payload.Clone(), Now);
@@ -626,6 +642,41 @@ public sealed class RelayNode : IAsyncDisposable
     }
 
     private long _localRelays;
+
+    /// <summary>Hello / Exit &amp; Save bookkeeping for the cab-left notice (call under _lock).</summary>
+    private static void NoteControl(RelayCab cab, byte kind, byte[] payload)
+    {
+        if (kind != Exvs2LmStandin.Session.ControlMessages.Kind || !Exvs2LmStandin.Session.ControlMessages.TryParse(payload, out var ctl) || ctl.Flag != 0) return;
+        if (ctl.Type == Exvs2LmStandin.Session.ControlMessages.TypeHello) { cab.ExitSaid = false; if (ctl.U32(28) != 0) cab.TerminalId = ctl.U32(28); }
+        else if (ctl.Type == 3) cab.ExitSaid = true;
+    }
+
+    /// <summary>
+    /// [2026-11-24, GAPS G4] A cab's link went quiet (idle drop): like the official LM, tell every other local cab
+    /// that terminal is gone (ctl 0 +16 0x20e340), hub up or not (the hub's CabDown comes only after the idle hold).
+    /// Not after an Exit &amp; Save (the LM already sent it). Off with lmSettings.peerSync false (call under _lock).
+    /// </summary>
+    private void NotifyLinkLost(RelayCab cab, List<TunnelMessage> toHub)
+    {
+        if (_localTerminals is null) return;
+        var lost = cab.Local.LinkLost(); // the local list, when the built-in LM had it
+        var id = cab.Local.CabId != 0 ? cab.Local.CabId : cab.TerminalId;
+        if (cab.ExitSaid || id == 0) return;
+        var o = lost ?? new LmOutbound(0, LmBootResponder.LeaveNotice(id), "control-relay type=0 (cab left: link lost)", ToOthers: true);
+        RelayToLocalCabs(cab, o, all: true);
+        if (_tunnel is not null && cab.Up && !cab.Refused)
+        {
+            // Separate presence from the held seat without a new tunnel opcode: resync an Exit & Save control into
+            // the hub's application (no reply to the dead cab). Older hubs already understand Resync and discard
+            // its answers. Updated hubs also notify only the OTHER relays (local cabs were told above).
+            var exit = new byte[48];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(exit, 48);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(exit.AsSpan(4), 3);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(exit.AsSpan(24), id);
+            toHub.Add(new TunnelMessage(TunnelType.Resync, cab.Key, Kind: 0, Payload: exit));
+        }
+        _o.Info($"cab {cab.Link.Peer.Address}: told the other cabs it left");
+    }
     /// <summary>In-store relays (ids 3/4/5) the built-in LM sent to other local cabs.</summary>
     public long LocalRelays => Interlocked.Read(ref _localRelays);
 
@@ -662,6 +713,7 @@ public sealed class RelayNode : IAsyncDisposable
                         if (Now - cab.Link.LastActivityMs > _o.IdleSeconds * 1000L)
                         {
                             _cabs.Remove(key);
+                            NotifyLinkLost(cab, gone);
                             if (_o.IdleHoldMs > 0) _seats.Park(cab.Link.Peer, Now, _o.IdleHoldMs);
                             else
                             {

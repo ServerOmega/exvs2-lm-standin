@@ -1,0 +1,365 @@
+using System.Buffers.Binary;
+using System.Net;
+using Exvs2LmStandin.Config;
+using Exvs2LmStandin.Lm;
+using Exvs2LmStandin.Relay;
+using Xunit;
+
+namespace Exvs2LmStandin.Tests;
+
+/// <summary>
+/// GAPS-20261124 G1/G2/G4/G5: the store terminal sync (peer list, live 9r table, cab-left notice) and the clock mesh,
+/// against the shapes the official LM sent through the pass-through on 2026-11-24. Every id, name and chip string
+/// here is fake.
+/// </summary>
+public class LmPeerSyncTests
+{
+    const uint A = 0x99026441, B = 0x99026442, C = 0x99026443; // fake terminal ids (seats 1-3)
+    static readonly IPAddress LmIp = IPAddress.Parse("192.168.1.245");
+    static readonly byte[] Tail = { 0x40, 0x01, 0x11, 0x22, 0xF6, 0x7F, 0, 0 };
+    static readonly DateTimeOffset Now = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
+
+    static uint U(byte[] b, int o) => BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(o));
+    static void W(byte[] b, int o, uint v) => BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(o), v);
+    static ushort Id(byte[] b) => BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan(4));
+
+    static LmBootResponder Cab(LmTerminalHub? hub, bool lan = false) =>
+        new(LmIp, now: () => Now) { Terminals = hub, LanMatching = lan };
+
+    static byte[] Ctl(ushort type, uint id, int idAt = 28)
+    {
+        var p = new byte[48];
+        W(p, 0, 48); BinaryPrimitives.WriteUInt16LittleEndian(p.AsSpan(4), type);
+        W(p, idAt, id);
+        Tail.CopyTo(p, 40);
+        return p;
+    }
+
+    static byte[] Ulg(ushort id, int len, uint cab, Action<byte[]>? fill = null)
+    {
+        var p = new byte[len];
+        W(p, 0, (uint)len); BinaryPrimitives.WriteUInt16LittleEndian(p.AsSpan(4), id);
+        W(p, 24, cab);
+        fill?.Invoke(p);
+        Tail.CopyTo(p, len - 8);
+        return p;
+    }
+
+    static byte[] Terminal9(uint cab, uint index) => Ulg(9, 64, cab, p => { W(p, 28, index); W(p, 32, 0x0A01A8C0u + (index << 24)); W(p, 48, 48000 + index); });
+
+    static void Boot(LmBootResponder r, uint id, uint index)
+    {
+        r.OnControl(Ctl(2, id));
+        r.OnControl(Ctl(13, id));
+        r.OnUlg(Terminal9(id, index));
+    }
+
+    static uint[] PeerIds(IEnumerable<LmOutbound> outs) =>
+        outs.Where(o => o.Kind == 0 && U(o.Payload, 16) == 0x0020E310).Select(o => U(o.Payload, 24)).ToArray();
+
+    // ---------- G1 peer list ----------
+
+    [Fact]
+    public void Off_ctl13_is_the_old_requester_only_list()
+    {
+        var r = Cab(null);
+        r.OnControl(Ctl(2, A));
+        var outs = r.OnControl(Ctl(13, A));
+        Assert.Equal(3, outs.Count);
+        Assert.All(outs, o => Assert.False(o.ToOthers));
+        Assert.Equal(new[] { A, r.LmId }, PeerIds(outs));
+    }
+
+    [Fact]
+    public void Ctl13_sends_every_cab_newcomer_lm_then_the_others_in_join_order()
+    {
+        var hub = new LmTerminalHub();
+        var a = Cab(hub); var b = Cab(hub); var c = Cab(hub);
+        Boot(a, A, 0); Boot(b, B, 1);
+        c.OnControl(Ctl(2, C));
+        var outs = c.OnControl(Ctl(13, C));
+
+        var own = outs.Where(o => !o.ToOthers).ToList();
+        Assert.Equal(new[] { C, c.LmId, A, B }, PeerIds(own));
+        Assert.Equal(13, Id(own[^1].Payload));                       // list first, then the 13 reply
+        Assert.Equal(new[] { C, c.LmId, A, B }, PeerIds(outs.Where(o => o.ToOthers))); // the same list to every other cab
+        Assert.All(outs.Where(o => o.Kind == 0 && U(o.Payload, 16) == 0x0020E310), o => Assert.Equal(40, o.Payload.Length));
+        Assert.Equal(new[] { A, B, C }, hub.Ids());
+    }
+
+    // ---------- G4 cab-left notice ----------
+
+    [Fact]
+    public void Exit_and_save_tells_the_others_before_the_reply_and_leaves_the_table()
+    {
+        var hub = new LmTerminalHub();
+        var a = Cab(hub); var b = Cab(hub);
+        Boot(a, A, 0); Boot(b, B, 1);
+        var outs = a.OnControl(Ctl(3, A, idAt: 24));
+        Assert.Equal(3, outs.Count);
+        Assert.False(outs[0].ToOthers);
+        Assert.True(outs[1].ToOthers);
+        Assert.Equal(outs[0].Payload, outs[1].Payload);
+        Assert.Equal(0x0020E340u, U(outs[1].Payload, 16));
+        Assert.Equal(A, U(outs[1].Payload, 24));
+        Assert.Equal(0x1E0u, U(outs[1].Payload, 12));                 // as on 2026-11-24
+        Assert.Equal((3, 1), (Id(outs[2].Payload), (int)BinaryPrimitives.ReadUInt16LittleEndian(outs[2].Payload.AsSpan(6))));
+        Assert.Equal(new[] { B }, hub.Ids());
+        Assert.Null(a.LinkLost());                                     // already told; no second notice
+
+        Boot(a, A, 0);                                                 // rejoin: appended at the end
+        Assert.Equal(new[] { B, A }, hub.Ids());
+    }
+
+    [Fact]
+    public void Off_exit_and_save_is_unchanged()
+    {
+        var r = Cab(null);
+        var outs = r.OnControl(Ctl(3, A, idAt: 24));
+        Assert.Equal(2, outs.Count);
+        Assert.All(outs, o => Assert.False(o.ToOthers));
+        Assert.Equal(0x27Eu, U(outs[0].Payload, 12));
+        Assert.Null(r.LinkLost());
+    }
+
+    [Fact]
+    public void Link_lost_notice_once_and_only_by_the_current_owner()
+    {
+        var hub = new LmTerminalHub();
+        var a = Cab(hub); var b = Cab(hub);
+        Boot(a, A, 0); Boot(b, B, 1);
+        var o = a.LinkLost();
+        Assert.NotNull(o);
+        Assert.True(o!.ToOthers);
+        Assert.Equal(40, o.Payload.Length);
+        Assert.Equal(0x0020E340u, U(o.Payload, 16));
+        Assert.Equal(A, U(o.Payload, 24));
+        Assert.Null(a.LinkLost());
+        Assert.Equal(new[] { B }, hub.Ids());
+
+        // The same cab on a new link (new responder) took the id over: the old link going quiet says nothing.
+        var a2 = Cab(hub);
+        Boot(a2, A, 0);
+        Assert.Null(a.LinkLost()); // the old responder owned A before a2 took it over
+        var stale = Cab(hub);
+        Assert.Null(stale.LinkLost());
+        Assert.Equal(new[] { B, A }, hub.Ids());
+    }
+
+    // ---------- G2 live terminal table ----------
+
+    static byte[] Card11(uint cab) => Ulg(11, 80, cab, p => System.Text.Encoding.ASCII.GetBytes("0123456789ABCDEF0123456789ABCDEF").CopyTo(p, 28));
+    static byte[] Prepare12(uint cab) => Ulg(12, 160, cab, p =>
+    {
+        System.Text.Encoding.ASCII.GetBytes("FakePilot").CopyTo(p, 36);
+        W(p, 108, 1); W(p, 112, 0x12345678); W(p, 116, 2); W(p, 120, 0x10); W(p, 124, 1); W(p, 128, 2);
+    });
+
+    [Fact]
+    public void Table9_lists_every_terminal_in_join_order_with_the_card_entry()
+    {
+        var hub = new LmTerminalHub();
+        var a = Cab(hub); var b = Cab(hub);
+        Boot(a, A, 0);
+        a.OnUlg(Card11(A)); a.OnUlg(Prepare12(A));
+        a.OnUlg(Ulg(8, 56, A, p => p[28] = 8));                      // in a match
+        b.OnControl(Ctl(2, B)); b.OnControl(Ctl(13, B));
+        var t = b.OnUlg(Terminal9(B, 1)).Single(o => Id(o.Payload) == 9).Payload;
+
+        Assert.Equal(3688, t.Length);
+        // slot 0 = A with its card
+        Assert.Equal(A, U(t, 16)); Assert.Equal(0u, U(t, 20)); Assert.Equal(0x0A01A8C0u, U(t, 28)); Assert.Equal(48000u, U(t, 44));
+        foreach (var (off, v) in new[] { (32, 1u), (36, 1u), (44, 1u), (48, 3u), (52, 0xFFFFFFFFu), (56, 2u) }) Assert.Equal(v, U(t, 16 + off));
+        Assert.Equal(new byte[] { 0, 1, 0 }, t[(16 + 60)..(16 + 63)]); // +61 card, +62 0 in a match
+        Assert.Equal("FakePilot", System.Text.Encoding.ASCII.GetString(t, 16 + 63, 9));
+        Assert.Equal("0123456789ABCDEF0123456789ABCDEF", System.Text.Encoding.ASCII.GetString(t, 16 + 127, 32));
+        Assert.Equal(0x12345678u, U(t, 16 + 168)); Assert.Equal(0x10u, U(t, 16 + 176)); Assert.Equal(2u, U(t, 16 + 184));
+        // slot 1 = B, no card
+        var s1 = 16 + 204;
+        Assert.Equal(B, U(t, s1)); Assert.Equal(1u, U(t, s1 + 4)); Assert.Equal(48001u, U(t, s1 + 28));
+        Assert.Equal(0xFFFFFFFFu, U(t, s1 + 52)); Assert.Equal(0x00010000u, U(t, s1 + 60));
+        Assert.Equal(0u, U(t, s1 + 32));
+        Assert.NotEqual((uint)Now.ToUnixTimeSeconds(), U(t, 220));     // unix time only while one terminal is listed
+        Assert.Equal(Tail, t[^8..]);
+        // empty slots 2-3 keep the template bytes
+        var tpl = LmBootSettings.TemplateTerminalTable9();
+        Assert.Equal(tpl[(16 + 204 * 2)..(16 + 204 * 3)], t[(16 + 204 * 2)..(16 + 204 * 3)]);
+    }
+
+    [Fact]
+    public void Table9_alone_matches_the_old_fields_and_sets_the_time()
+    {
+        var hub = new LmTerminalHub();
+        var a = Cab(hub);
+        a.OnControl(Ctl(2, A)); a.OnControl(Ctl(13, A));
+        var t = a.OnUlg(Terminal9(A, 0)).Single(o => Id(o.Payload) == 9).Payload;
+        Assert.Equal(A, U(t, 16));
+        Assert.Equal((uint)Now.ToUnixTimeSeconds(), U(t, 220));
+        Assert.Equal(0x00010000u, U(t, 16 + 60));
+    }
+
+    [Fact]
+    public void Off_table9_is_the_old_template_patch()
+    {
+        var r = Cab(null);
+        var req = Terminal9(A, 0);
+        var t = r.OnUlg(req).Single(o => Id(o.Payload) == 9).Payload;
+        var old = Cab(null).TerminalTable9(req, A, 0, U(req, 32), U(req, 48));
+        Assert.Equal(old, t);
+        Assert.Equal((uint)Now.ToUnixTimeSeconds(), U(t, 220));
+    }
+
+    [Fact]
+    public void Reboot_clears_the_card_entry_but_keeps_the_place()
+    {
+        var hub = new LmTerminalHub();
+        var a = Cab(hub); var b = Cab(hub);
+        Boot(a, A, 0); a.OnUlg(Card11(A)); a.OnUlg(Prepare12(A));
+        Boot(b, B, 1);
+        a.OnControl(Ctl(2, A));
+        var t = b.OnUlg(Terminal9(B, 1)).Single(o => Id(o.Payload) == 9).Payload;
+        Assert.Equal(A, U(t, 16));
+        Assert.Equal(0u, U(t, 16 + 32));
+        Assert.Equal(new[] { A, B }, hub.Ids());
+    }
+
+    // ---------- G5 clock mesh (lanMatching) ----------
+
+    static byte[] Probe(uint target)
+    {
+        var p = new byte[24];
+        W(p, 0, 0x750FB000); W(p, 4, 0x13E); W(p, 12, target); W(p, 16, 0x750FB080); W(p, 20, 0x13E);
+        return p;
+    }
+
+    static byte[] OwnList(uint cab)
+    {
+        var p = new byte[128];
+        W(p, 0, 2); W(p, 8, cab); W(p, 20, cab); W(p, 24, 0xFFFFFFFF); W(p, 28, 0xFFFFFFFF);
+        for (var o = 32; o < 128; o += 8) { W(p, o, (uint)(o / 8)); W(p, o + 4, 0x100u + (uint)o); }
+        return p;
+    }
+
+    [Theory]
+    [InlineData(120)]
+    [InlineData(128)]
+    public void Clock_mesh_relays_a_cabs_list_and_answers_probes_for_it(int length)
+    {
+        var hub = new LmTerminalHub();
+        var a = Cab(hub, lan: true); var b = Cab(hub, lan: true);
+        Boot(a, A, 0); Boot(b, B, 1);
+
+        var list = OwnList(B)[..length];
+        var fwd = Assert.Single(b.OnClock(list));
+        Assert.True(fwd.ToOthers);
+        Assert.Equal(length, fwd.Payload.Length);
+        Assert.Equal(b.LmId, U(fwd.Payload, 12));
+        Assert.Equal(list[16..], fwd.Payload[16..]);
+        Assert.Equal(list[..12], fwd.Payload[..12]);
+
+        var reply = Assert.Single(a.OnClock(Probe(B)));
+        Assert.False(reply.ToOthers);
+        Assert.Equal(length, reply.Payload.Length);
+        Assert.Equal(2, reply.Payload[0] & 0xFF);
+        Assert.Equal(0u, U(reply.Payload, 12));
+        Assert.Equal(B, U(reply.Payload, 20));
+        Assert.Equal(Probe(B)[16..24], reply.Payload[24..32]);
+        Assert.Equal(U(reply.Payload, 4), U(reply.Payload, 36));
+        Assert.Equal(list[40..], reply.Payload[40..]);
+
+        Assert.Equal(40, Assert.Single(a.OnClock(Probe(A))).Payload.Length); // self: the 40 B answer as before
+        Assert.Equal(128, Assert.Single(a.OnClock(Probe(a.LmId))).Payload.Length);
+    }
+
+    [Fact]
+    public void Clock_mesh_off_keeps_the_old_answers()
+    {
+        var hub = new LmTerminalHub();
+        var a = Cab(hub); var b = Cab(hub);
+        Boot(a, A, 0); Boot(b, B, 1);
+        Assert.Empty(b.OnClock(OwnList(B)));
+        Assert.Equal(40, Assert.Single(a.OnClock(Probe(B))).Payload.Length);
+    }
+
+    [Fact]
+    public void Invalid_clock_lists_are_not_forwarded_or_cached()
+    {
+        var hub = new LmTerminalHub(); var a = Cab(hub, true); Boot(a, A, 0);
+        Assert.Empty(a.OnClock(OwnList(B))); // cannot claim another terminal's list
+        var invalid = OwnList(A); W(invalid, 24, 0);
+        Assert.Empty(a.OnClock(invalid));
+        Assert.Null(hub.ClockListOf(A));
+    }
+
+    [Fact]
+    public void Occupied_slots_override_settings_mirror_and_serial_patch()
+    {
+        var hub = new LmTerminalHub(); var a = Cab(hub); var b = Cab(hub);
+        Boot(a, A, 0); Boot(b, B, 1);
+        a.BootSettings = new LmBootSettings { TotalConnectionNum = 16 };
+        var t = a.TerminalTable9(Terminal9(A, 0), A, 0, 0, 0);
+        Assert.Equal(B, U(t, 220)); Assert.Equal(0x0B01A8C0u, U(t, 232)); // B's ip, not the settings mirror's totalConnectionNum
+        var c = Cab(hub); Boot(c, C, 2);
+        var d = Cab(hub); Boot(d, 0x99026444, 3);
+        t = a.TerminalTable9(Terminal9(A, 0), A, 0, 0, 0);
+        Assert.Equal(3u, U(t, 16 + 204 * 3 + 4)); // index 3, not a serial overwrite
+        Assert.Equal(0u, U(t, 780)); // occupied slot 3 is not patched with serial bytes
+    }
+
+    // ---------- settings ----------
+
+    [Fact]
+    public void Settings_default_peer_sync_on_lan_matching_off()
+    {
+        Assert.True(LmBootSettings.PeerSyncFor(null));
+        Assert.False(LmBootSettings.LanMatchingFor(null));
+        Assert.NotNull(LmTerminalHub.For(null));
+        Assert.Null(LmTerminalHub.For(new LmBootSettings { PeerSync = false }));
+        Assert.False(LmBootSettings.LanMatchingFor(new LmBootSettings { LanMatching = true, PeerSync = false }));
+        Assert.Contains(new LmBootSettings { LanMatching = true, PeerSync = false }.Validate(), e => e.Contains("lanMatching"));
+        var s = new LmBootSettings { LanMatching = true };
+        Assert.False(s.IsEmpty);
+        Assert.Equal("lanMatching=on", s.Summary());
+        Assert.True(s.Clone().LanMatching);
+        // no bytes of their own in 10r/9r
+        var b10 = LmBootSettings.TemplateBootInfo10(); s.ApplyTo10(b10);
+        Assert.Equal(LmBootSettings.TemplateBootInfo10(), b10);
+    }
+
+    [Fact]
+    public void Cli_sets_peer_sync_and_lan_matching()
+    {
+        var c = new StandinConfig();
+        Assert.Empty(CommandLine.Apply(c, new[] { "--lm-peer-sync", "off", "--lan-matching", "on" }));
+        Assert.False(c.LmSettings!.PeerSync);
+        Assert.True(c.LmSettings.LanMatching);
+        Assert.True(CommandLine.Overrides(new[] { "--lan-matching", "on" }, "lmSettings"));
+        Assert.Contains(CommandLine.Apply(new StandinConfig(), new[] { "--lan-matching", "maybe" }), e => e.Contains("on or off"));
+    }
+
+    [Fact]
+    public void Json_round_trip_keeps_the_flags()
+    {
+        var s = System.Text.Json.JsonSerializer.Deserialize<LmBootSettings>("{\"peerSync\":false,\"lanMatching\":true}",
+            new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        Assert.False(s.PeerSync); Assert.True(s.LanMatching);
+        Assert.Contains("lanMatching", StandinConfig.LmSettingsJson(s));
+    }
+
+    [Fact]
+    public void Resync_prepare_is_opt_in_for_peer_sync_only()
+    {
+        Assert.Equal(-1, LmApplication.ResyncSlot(2, Prepare12(A)));
+        Assert.Equal(4, LmApplication.ResyncSlot(2, Prepare12(A), includePrepare: true));
+    }
+
+    [Fact]
+    public void LmApplication_without_terminals_is_the_old_application()
+    {
+        var app = new LmApplication(LmIp, bootSettings: new LmBootSettings { LanMatching = true });
+        Assert.Equal(3, app.Handle(0, Ctl(13, A), out _, out _).Count);
+        Assert.Null(app.LinkLost());
+        var on = new LmApplication(LmIp, terminals: new LmTerminalHub());
+        Assert.Contains(on.Handle(0, Ctl(13, A), out _, out _), o => o.ToOthers);
+    }
+}

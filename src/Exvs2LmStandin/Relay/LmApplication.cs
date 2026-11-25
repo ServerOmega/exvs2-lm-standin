@@ -20,24 +20,58 @@ public sealed class LmApplication
 
     /// <param name="lmAddress">The LM address the cab sees: the relay's LAN IP, never the hub's.</param>
     /// <param name="bootSettings">Operator settings sent in the boot info (null = the captured template).</param>
-    public LmApplication(IPAddress lmAddress, ushort lmSessionPort = 48000, string? serial = null, Func<DateTimeOffset>? now = null, LmBootSettings? bootSettings = null)
-        => _responder = new LmBootResponder(lmAddress, lmSessionPort, serial, now) { BootSettings = bootSettings };
+    /// <param name="terminals">[2026-11-24] The terminal list shared by the cabs that hear each other (peer sync).
+    /// Null = off (the old answers). Pass <see cref="NewTerminalsFor"/>'s result.</param>
+    public LmApplication(IPAddress lmAddress, ushort lmSessionPort = 48000, string? serial = null, Func<DateTimeOffset>? now = null, LmBootSettings? bootSettings = null, LmTerminalHub? terminals = null)
+        => _responder = new LmBootResponder(lmAddress, lmSessionPort, serial, now)
+        {
+            BootSettings = bootSettings is { IsEmpty: false } ? bootSettings : null,
+            Terminals = terminals,
+            LanMatching = terminals is not null && LmBootSettings.LanMatchingFor(bootSettings),
+        };
+
+    /// <summary>A new shared terminal list when <paramref name="s"/> has peer sync on (the default), else null.</summary>
+    public static LmTerminalHub? NewTerminalsFor(LmBootSettings? s) => LmTerminalHub.For(s);
 
     public uint LmId => _responder.LmId;
+    /// <summary>The cab's terminal id once it said it (hello, ctl 13, ULG 9); 0 before.</summary>
+    public uint CabId => _responder.CabId;
+
+    /// <summary>[2026-11-24, GAPS G4] The cab's link went quiet (host idle drop): the cab-left notice for the other cabs
+    /// (send it to them, not to this cab), and the terminal leaves the list. Null when peer sync is off or the cab
+    /// already left (Exit &amp; Save) or never joined.</summary>
+    public LmOutbound? LinkLost() => _responder.LinkLost();
+
+    /// <summary>[2026-11-24] Keep the terminal list current for a message another LM answers (the relay while the hub
+    /// is up: its local clock answers need the list). Sends nothing. Only presence, terminal, state, card and prepare messages.</summary>
+    public void Observe(byte kind, byte[] payload)
+    {
+        if (_responder.Terminals is null) return;
+        if (kind == ControlMessages.Kind)
+        {
+            if (!ControlMessages.TryParse(payload, out var ctl) || ctl.Flag != 0) return;
+            if (ctl.Type is ControlMessages.TypeHello or 13 or 3) _responder.OnControl(payload);
+        }
+        else if (kind == SessionFraming.MessageKind && payload.Length >= 8)
+        {
+            var id = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(payload.AsSpan(4));
+            if (id is 9 or 8 or 11 or 12) _responder.OnUlg(payload);
+        }
+    }
     public byte? LastState { get; private set; }
 
     /// <summary>
     /// Messages that carry state the LM keeps about a cab (who it is, its terminal, its status, its card),
     /// in the order they are replayed to a fresh hub after a reconnect: 0 control hello, 1 ULG 9 terminal,
-    /// 2 ULG 8 status, 3 ULG 11 card. -1 for everything else.
+    /// 2 ULG 8 status, 3 ULG 11 card, 4 ULG 12 prepare (when includePrepare: peer sync). -1 for everything else.
     /// </summary>
-    public static int ResyncSlot(byte kind, byte[] payload)
+    public static int ResyncSlot(byte kind, byte[] payload, bool includePrepare = false)
     {
         if (kind == ControlMessages.Kind)
             return ControlMessages.TryParse(payload, out var ctl) && ctl.Flag == 0 && ctl.Type == ControlMessages.TypeHello ? 0 : -1;
         if (kind != SessionFraming.MessageKind) return -1;
         if (!(UlgEnvelope.TryUnwrap(payload, out var ulg) || UlgMessage.TryParse(payload, out ulg)) || ulg.Flag != 0) return -1;
-        return ulg.Id switch { 9 => 1, 8 => 2, 11 => 3, _ => -1 };
+        return ulg.Id switch { 9 => 1, 8 => 2, 11 => 3, 12 when includePrepare => 4, _ => -1 };
     }
 
     public IReadOnlyList<LmOutbound> Handle(byte kind, byte[] payload, out CabEvent ev, out ushort ulgId)

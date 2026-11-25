@@ -272,6 +272,23 @@ In the settings menu press **L** on the Basic page; `template` = the captured va
   4-byte value inside the settings records (offsets 28-804) for experiments and is logged as
   UNVERIFIED.
 
+### Store terminal sync and LAN matching (2026-11-24)
+
+Two more keys inside `lmSettings` (they send no settings bytes; restart to change):
+
+```jsonc
+"lmSettings": {
+  "peerSync": true,      // default on: like the official LM, every cab hears each join (peer list), a booting cab
+                         // gets the live terminal table (every connected cab, its card and name), and the other cabs
+                         // hear when one leaves (Exit & Save, or no packets for 20 s; a relay: at its idle drop)
+  "lanMatching": false   // EXPERIMENTAL, default off: in-store (LAN) matching support, so far the clock mesh between
+                         // cabs only. Needs peerSync and battleMode 1-6. Room formation is not built (never captured)
+}
+```
+
+Command line: `--lm-peer-sync on|off`, `--lan-matching on|off` (stand-in and relay); settings menu page L.
+`"peerSync": false` gives exactly the old answers. Details: docs/PROTOCOL.md §3c.
+
 Disk use for logs is capped at about `logMaxSizeMb × logMaxFiles` (200 MB with the defaults).
 Command line only: `--tick-ms`, `--no-respond`, `--session-request-on-hello`, `--periodic-control`.
 `--help` prints the full option list.

@@ -22,7 +22,7 @@ public static class CommandLine
         ["logDir"] = new[] { "--log-dir", "--log" }, ["logLevel"] = new[] { "--log-level" }, ["rawPackets"] = new[] { "--raw", "--no-raw" },
         ["logMaxSizeMb"] = new[] { "--log-max-mb" }, ["logMaxFiles"] = new[] { "--log-max-files" }, ["headless"] = new[] { "--headless", "--interactive" },
         ["consoleColors"] = new[] { "--no-color", "--no-colors" }, ["verbose"] = new[] { "--verbose", "--details" },
-        ["lmSettings"] = new[] { "--lm-total-connections", "--lm-connection-num", "--lm-battle-mode", "--lm-cpu-mode", "--lm-training-mode", "--lm-free-play", "--lm-time-rental" },
+        ["lmSettings"] = new[] { "--lm-total-connections", "--lm-connection-num", "--lm-battle-mode", "--lm-cpu-mode", "--lm-training-mode", "--lm-free-play", "--lm-time-rental", "--lm-peer-sync", "--lan-matching" },
     };
 
     /// <summary>True when <paramref name="args"/> sets <paramref name="key"/>.</summary>
@@ -43,6 +43,17 @@ public static class CommandLine
                 if (i + 1 < args.Count && !args[i + 1].StartsWith("--", StringComparison.Ordinal)) return args[++i];
                 errors.Add($"{a}: missing value");
                 return null;
+            }
+            bool? OnOff()
+            {
+                var v = Next();
+                switch (v?.Trim().ToLowerInvariant())
+                {
+                    case null: return null;
+                    case "on" or "true" or "yes" or "1": return true;
+                    case "off" or "false" or "no" or "0": return false;
+                    default: errors.Add($"{a}: '{v}' must be on or off"); return null;
+                }
             }
             int? Int() { var v = Next(); if (v is null) return null; if (int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n)) return n; errors.Add($"{a}: '{v}' is not a whole number"); return null; }
 
@@ -84,6 +95,8 @@ public static class CommandLine
                 case "--lm-training-mode": if (Int() is { } tm) (c.LmSettings ??= new()).Group(0).TrainingMode = tm; break;
                 case "--lm-free-play": if (Int() is { } fp) (c.LmSettings ??= new()).Group(0).FreePlay = fp; break;
                 case "--lm-time-rental": if (Int() is { } trn) (c.LmSettings ??= new()).Group(0).TimeRental = trn; break;
+                case "--lm-peer-sync": if (OnOff() is bool ps) (c.LmSettings ??= new()).PeerSync = ps; break;
+                case "--lan-matching": if (OnOff() is bool lan) (c.LmSettings ??= new()).LanMatching = lan; break;
                 case "--no-respond": c.Respond = false; break;
                 case "--no-session-request": c.SessionRequestOnHello = false; break;
                 case "--session-request-on-hello": c.SessionRequestOnHello = true; break;
@@ -127,6 +140,10 @@ public static class CommandLine
           --lm-training-mode 0-2   group 0 training mode
           --lm-connection-num N    group 0 cab count, 1-16
           --lm-total-connections N totalConnectionNum, 1-16
+          --lm-peer-sync on|off    store terminal sync like the official LM: peer list to every cab, live
+                                   terminal table, cab-left notice (default on; "lmSettings.peerSync")
+          --lan-matching on|off    EXPERIMENTAL in-store (LAN) matching support: clock mesh only, not room formation (default off; "lmSettings.lanMatching").
+                                   Use with --lm-battle-mode 1-6
         Advanced: --tick-ms N, --no-respond, --session-request-on-hello, --periodic-control
         Command-line options override standin.json.
         """;
