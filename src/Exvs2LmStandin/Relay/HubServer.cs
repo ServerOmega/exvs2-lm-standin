@@ -418,6 +418,8 @@ public sealed class HubServer : IAsyncDisposable
         public List<HeldSeat> Held { get; } = new();
         /// <summary>Seats in use: live cabs plus seats held for dropped relays.</summary>
         public int Used => Cabs.Count + Held.Count;
+        /// <summary>[2026-11-24] Shared LM: one terminal list for every relay's cabs (peer sync). Null = off.</summary>
+        public Exvs2LmStandin.Lm.LmTerminalHub? Terminals { get; } = LmApplication.NewTerminalsFor(def.LmSettings);
     }
 
     private void Prune(LmRuntime lm) => lm.Held.RemoveAll(h => h.UntilMs <= NowMs); // under lm.Gate
@@ -443,6 +445,8 @@ public sealed class HubServer : IAsyncDisposable
         /// <summary>Joined with caps "seat1": answers seat commands.</summary>
         public bool SeatCapable { get; set; }
         public ConcurrentDictionary<ushort, HubCab> Cabs { get; } = new();
+        /// <summary>[2026-11-24] Own (not shared) LM: this relay's cabs' terminal list (peer sync), made on first cab.</summary>
+        public Exvs2LmStandin.Lm.LmTerminalHub? Terminals { get; set; }
         public volatile bool Closed;
         /// <summary>Test aid: stay connected but send no replies, including pongs.</summary>
         public volatile bool Muted;
@@ -496,6 +500,7 @@ public sealed class HubServer : IAsyncDisposable
                 if (s.Cabs.TryRemove(m.Key, out var gone))
                 {
                     FreeSeat(gone);
+                    TellOtherRelaysLeft(s, gone);
                     _o.Info($"relay '{s.Name}': cab {m.Key} down");
                 }
                 break;
@@ -541,7 +546,17 @@ public sealed class HubServer : IAsyncDisposable
                 // already had its answers, so nothing is sent back and nothing fans out.
                 if (!s.Cabs.TryGetValue(m.Key, out var cab)) { _o.Debug($"relay '{s.Name}': resync for unknown cab {m.Key}"); break; }
                 if (!SeatSaid(s, cab, m.Kind, m.Payload!)) break;
-                cab.App.Handle(m.Kind, m.Payload!, out var ev, out _);
+                var resynced = cab.App.Handle(m.Kind, m.Payload!, out var ev, out _);
+                if (ev is CabEvent.ExitSave && s.Lm is { } lm && lm.Def.Sharing == LmSharing.SharedExperimental)
+                {
+                    // Relay idle drop: presence leaves immediately, seat stays held until CabDown. The originating
+                    // relay told its local cabs already. Resync never sends a reply back to the departed cab.
+                    List<HubCab> targets;
+                    lock (lm.Gate) targets = lm.Cabs.Where(c => !ReferenceEquals(c.Session, s)).ToList();
+                    foreach (var o in resynced.Where(o => o.ToOthers))
+                        foreach (var other in targets)
+                            other.Session.Send(TunnelMessage.App(other.Key, o.Kind, RewriteLmId(o.Payload, cab.App.LmId, other.App.LmId)));
+                }
                 if (ev is CabEvent.CardInserted) _o.Info($"relay '{s.Name}': cab {m.Key} resynced (card already in)");
                 break;
             }
@@ -626,12 +641,31 @@ public sealed class HubServer : IAsyncDisposable
         {
             if (!s.Cabs.TryRemove(key, out var c)) continue;
             FreeSeat(c);
+            TellOtherRelaysLeft(s, c);
             if (holdSeats && HoldCabSeat(s, c)) held++;
         }
         if (held > 0) _o.Info($"relay '{s.Name}' dropped: holding its {held} seat(s) on LM '{lm!.Def.Id}' for {_o.SeatHoldMs / 1000} s");
         if (lm is null) return;
         lock (lm.Gate) lm.Relays.Remove(s);
         s.Lm = null;
+        s.Terminals = null;
+    }
+
+    /// <summary>
+    /// [2026-11-24, GAPS G4] A cab is gone from the hub (CabDown, relay dropped): it leaves the terminal list, and on a
+    /// shared LM the cabs on the other relays get the cab-left notice (ctl 0 +16 0x20e340). The cab's own relay tells
+    /// its local cabs itself at its idle drop, before this CabDown (which waits for the idle hold); not repeated here.
+    /// Nothing when peer sync is off, or the cab already left (Exit &amp; Save) or came back under a new key.
+    /// </summary>
+    private void TellOtherRelaysLeft(RelaySession s, HubCab gone)
+    {
+        if (gone.App.LinkLost() is not { } o) return;
+        var lm = s.Lm;
+        if (lm is null || lm.Def.Sharing != LmSharing.SharedExperimental) return;
+        List<HubCab> targets;
+        lock (lm.Gate) targets = lm.Cabs.Where(c => !ReferenceEquals(c.Session, s)).ToList();
+        foreach (var other in targets)
+            other.Session.Send(TunnelMessage.App(other.Key, o.Kind, RewriteLmId(o.Payload, gone.App.LmId, other.App.LmId)));
     }
 
     /// <summary>"cab K refused: seat N is taken by cab J (since ...)" for the hub journal.</summary>
@@ -745,7 +779,8 @@ public sealed class HubServer : IAsyncDisposable
             var mine = lm.Held.FirstOrDefault(h => SameRelay(h, s) && h.Matches(addr, m.Port));
             var prev = replaced.FirstOrDefault(c => c.Ip.Equals(addr) && c.Port == m.Port);
             var since = mine?.SinceUtc ?? prev?.SinceUtc;
-            cab = new HubCab(m.Key, addr, m.Port, new LmApplication(s.LanIp, 48000, lm.Def.Serial ?? _o.Serial, _o.Now, lm.Def.LmSettings), s, since);
+            var terminals = shared ? lm.Terminals : (s.Terminals ??= LmApplication.NewTerminalsFor(lm.Def.LmSettings));
+            cab = new HubCab(m.Key, addr, m.Port, new LmApplication(s.LanIp, 48000, lm.Def.Serial ?? _o.Serial, _o.Now, lm.Def.LmSettings, terminals), s, since);
             if (prev is not null) cab.Seat = prev.Seat; // keeps the seat it said, until it says another
             sameAs = prev?.Key;
 

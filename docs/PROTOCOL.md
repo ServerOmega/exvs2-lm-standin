@@ -255,6 +255,45 @@ The real LM also acts as a hub. Other linked cabs receive:
 Before e02dd07+1 we answered id 11 with a zero-filled id 5 and no id 11 reply. On 11/17 at 2:08 PM PT both cabs froze after a card swipe; the links stayed up and the processes kept responding.
 
 
+## 3c. Store terminal sync and the clock mesh (pass-through 2026-11-24, 4 cabs)
+
+The official LM, recorded through the stand-in's pass-through mode (4 cabs, time rental, battleMode 0). The capture,
+card ids and names stay private; the shapes below are what the built-in LM now copies. GAPS-20261124 G1/G2/G4/G5.
+
+**Peer list (ctl 0, 40 B, +16 0x0020e310, +24 a terminal id).** On each cab's ctl 13, every cab in the LM's list
+(the newcomer included) gets the same run of ctl 0, one per id: the terminals still joining (ctl 13 seen, no ULG 9
+yet; usually only the newcomer), then the LM id, then every other terminal, each part in join order. 170 in the run.
+The only place the built-in LM differs: two cabs joining within the same LM tick (1 ms apart) get one combined list
+twice from the official LM; the built-in LM answers each ctl 13 as it comes, so the first of the two lists lacks the
+second cab. The old answer (requester only, [cab, LM]) is what `lmSettings.peerSync: false` sends.
+
+**Terminal table (9r, 3688 B).** 204 B slots from +16, slot k = terminal k in join order. An occupied slot is zero
+except +0 id, +4 index, +12 IP, +28 port, +52 0xffffffff, +60 0x00010000; while the cab has a card entry (ULG 12 seen):
++32/+36/+44 = 1, +48 = 3, +56 = 2, +61 = 1, +62 = 0 in a match (state 8) else 1, +63..126 = ULG 12 [36, 100) (name),
++127..159 = ULG 11 [28, 61) (chip id string), +164..187 = ULG 12 [108, 132). Empty slots keep the stale bytes the
+template has (the settings mirror at 232 lands there); the unix time sits at 220 only while one terminal is listed.
+A terminal that leaves is removed; it is appended again when it rejoins. Only 4 slots fit before 832 (another
+structure); a 5-cab table was never seen. Checked: the built-in LM fed the run's cab messages rebuilds all 14 9r
+of the run with identical occupied slots (the IP aside: the official LM writes the address it sees the cab at).
+
+**Terminal gone (ctl 0, 40 B, +16 0x0020e340, +24 the departed id; +12 LM junk, 0x1e0 here, 0x27e in the 11/17
+boots).** To every other listed cab, and to the leaving cab itself on Exit & Save:
+- on ctl 3 (Exit & Save), before the ctl 3 reply;
+- 19-21 s after the cab's last packet (22:25:21 -> 22:25:40, 41, 42: one per second, a 1 s sweep).
+
+The built-in LM sends it on ctl 3, at the relay's idle drop (15 s, `--idle-s`), and in direct mode after 20 s
+without a packet. A hub also tells the cabs of other relays on a shared LM when the cab's CabDown arrives.
+
+**Clock mesh (kind 4).** Each cab probes every terminal on the peer list (24 B, +12 target). The LM answers a probe
+for the cab itself with the 40 B reply, for the LM with its list (120/128 B), and for another cab with that cab's
+last own list (128 B: +0 LM clock | 2, +8 uptime, +12 0, +20 the target, +24 the probe's echo, +36 = +4, the rest
+the cab's). A cab's own list (120/128 B, +8 = +20 = its id, +24 ffffffff x2) goes to every other cab as is, with
++12 = the LM id. Built in only with `lmSettings.lanMatching` (off by default); otherwise every non-LM probe gets the
+40 B reply and the lists are dropped, as before.
+
+**Not seen yet:** in-store matching itself (battleMode 1-6: ULG 7, 13, 14, 30). Every capture so far is online
+(battleMode 0); the built-in LM does not answer those calls.
+
 ## 4. Seat limit (16)
 
 Checked 2026-11-17 against our captures and the decoded protocol only (no binary work).

@@ -17,8 +17,18 @@ public sealed record LmOutbound(byte Kind, byte[] Payload, string Why, int Delay
 /// cab kind 4 clock x2      -> kind 4 40 B (cab target), kind 4 128 B (LM target)
 /// cab ULG 22               -> 22r (88 B), then ~4.6 s later push ULG 15 (456 B)
 /// cab ULG 8 (state)        -> 4 + 31 (state 10: 31 only; 2->2, 11->3, 6->11, 8->6, 5->10, others echoed)
-/// cab ULG 12               -> 6 (echo) + 31
+/// cab ULG 12               -> 6 (echo, also spread to every other cab) + 31
+/// cab ULG 27 / 29 (live)   -> 31 (+12 = 1 for 27, 0 for 29); the 28 broadcast is not built yet (GAPS-20261124 G7)
+/// Every 31 return ends with the request's last 8 bytes (the cab matches the return to its call by them).
 /// </code>
+/// With <see cref="Terminals"/> (peer sync, lmSettings.peerSync, default on; GAPS-20261124 G1/G2/G4), as the official LM:
+/// <code>
+/// cab ctl 13               -> every listed cab: ctl 0 per terminal [joining terminals, LM, the others] + 13 reply
+/// cab ULG 9                -> 9r built from the terminal list (one 204 B slot per terminal, card entry from 11/12)
+/// cab ctl 3 / link lost    -> ctl 0 (+16 0x20e340, +24 the cab) to every other cab; the terminal leaves the list
+/// </code>
+/// With <see cref="LanMatching"/> too (lmSettings.lanMatching, default off; G5): a cab's 120/128 B clock list is relayed
+/// to the other cabs (+12 = LM id) and answers their 24 B probes for that cab.
 /// Replies end with the request's last 8 bytes (the LM echoes them). Large payloads go out as c0 fragments.
 /// </summary>
 public sealed class LmBootResponder
@@ -34,6 +44,11 @@ public sealed class LmBootResponder
     public ulong Notice15DelayMs { get; set; } = 4500;
     /// <summary>Operator settings patched into 10r and 9r (docs/PROTOCOL.md §5). Null/empty = the captured bytes.</summary>
     public LmBootSettings? BootSettings { get; set; }
+    /// <summary>[2026-11-24] The store's terminal list shared by the cabs of one LM (peer sync, GAPS G1/G2/G4).
+    /// Null = off: the requester-only peer list, the fixed 9r table and no cab-left notice to the other cabs.</summary>
+    public LmTerminalHub? Terminals { get; set; }
+    /// <summary>[2026-11-24] In-store (LAN) matching support (GAPS G5/M1): clock mesh between cabs (not room formation). Needs <see cref="Terminals"/>. False = the old answers.</summary>
+    public bool LanMatching { get; set; }
 
     public LmBootResponder(IPAddress lmAddress, ushort lmSessionPort = 48000, string? serial = null, Func<DateTimeOffset>? now = null)
     {
@@ -79,6 +94,7 @@ public sealed class LmBootResponder
             case 2:
             {
                 if (R32(p, 28) != 0) CabId = R32(p, 28);
+                Terminals?.Rebooted(CabId);
                 var r = Header(40, 2, 1);
                 U32(r, 20, 0x12); U32(r, 24, 1);
                 EchoTail(r, p);
@@ -90,6 +106,21 @@ public sealed class LmBootResponder
                 var r = Header(32, 13, 1);
                 U32(r, 16, 1);
                 EchoTail(r, p);
+                if (Terminals is { } hub && CabId != 0)
+                {
+                    // Official LM (pass-through 2026-11-24, 170 of these): on each cab's ctl 13 every listed cab, the
+                    // newcomer included, gets the same list: the terminals still joining (ctl 13, no ULG 9 yet; usually
+                    // just the newcomer), the LM, then the other terminals, each part in join order.
+                    hub.Join(this, CabId);
+                    var all = hub.Snapshot();
+                    var ids = all.Where(t => !t.HasInfo || t.Id == CabId).Select(t => t.Id).ToList();
+                    ids.Add(LmId);
+                    ids.AddRange(all.Where(t => t.HasInfo && t.Id != CabId).Select(t => t.Id));
+                    var outs = ids.Select(id => new LmOutbound(0, SessionRequest(id), id == CabId ? "control-request type=0 (cab)" : id == LmId ? "control-request type=0 (lm)" : "control-request type=0 (peer)")).ToList();
+                    outs.Add(new LmOutbound(0, r, "control-reply type=13"));
+                    outs.AddRange(ids.Select(id => new LmOutbound(0, SessionRequest(id), "control-relay type=0 (peer list)", ToOthers: true)));
+                    return outs;
+                }
                 return new[]
                 {
                     new LmOutbound(0, SessionRequest(CabId), "control-request type=0 (cab)"),
@@ -102,13 +133,23 @@ public sealed class LmBootResponder
                 // Test menu "Exit & Save" (cab sends ULG 8 state 11 + ctl 3). Real LM (10 of 10 captures):
                 // ctl 0 request (+16 0x20e340, +24 cab id) and a ctl 3 reply with +16 = 1. We sent +16 = 0 and the cab crashed.
                 if (R32(p, 24) != 0) CabId = R32(p, 24);
-                var req = Header(40, 0, 0);
-                U32(req, 12, 0x27E);
-                U32(req, 16, 0x0020E340);
-                U32(req, 24, CabId);
+                var req = LeaveNotice(CabId);
+                if (Terminals is null) U32(req, 12, 0x27E);
                 var r = Header(32, 3, 1);
                 U32(r, 16, 1);
                 EchoTail(r, p);
+                if (Terminals is { } hub)
+                {
+                    // Official LM (2026-11-24): the same notice goes to every other linked cab too, before the 3/1 reply,
+                    // and the terminal leaves the table (it is appended again when it rejoins).
+                    hub.Leave(this, CabId);
+                    return new[]
+                    {
+                        new LmOutbound(0, req, "control-request type=0 (exit)"),
+                        new LmOutbound(0, (byte[])req.Clone(), "control-relay type=0 (cab left: exit)", ToOthers: true),
+                        new LmOutbound(0, r, "control-reply type=3"),
+                    };
+                }
                 return new[] { new LmOutbound(0, req, "control-request type=0 (exit)"), new LmOutbound(0, r, "control-reply type=3") };
             }
             default:
@@ -119,6 +160,25 @@ public sealed class LmBootResponder
                 return new[] { new LmOutbound(0, r, $"control-reply type={type}") };
             }
         }
+    }
+
+    /// <summary>The terminal-gone notice (ctl 0, +16 0x20e340, +24 the departed id). +12 is LM junk (0x27e in the boot
+    /// captures, 0x1e0 on 2026-11-24). Peer sync uses 0x1e0; the legacy ctl-3 path overrides it to 0x27e.</summary>
+    public static byte[] LeaveNotice(uint id)
+    {
+        var req = Header(40, 0, 0);
+        U32(req, 12, 0x1E0);
+        U32(req, 16, 0x0020E340);
+        U32(req, 24, id);
+        return req;
+    }
+
+    /// <summary>Notice for the other cabs when this responder's cab went quiet (host idle drop). Removes the terminal;
+    /// null when peer sync is off or the cab never joined (or already left).</summary>
+    public LmOutbound? LinkLost()
+    {
+        if (Terminals is not { } hub || CabId == 0 || !hub.Leave(this, CabId)) return null;
+        return new LmOutbound(0, LeaveNotice(CabId), "control-relay type=0 (cab left: link lost)", ToOthers: true);
     }
 
     public static byte[] SessionRequest(uint id)
@@ -166,6 +226,7 @@ public sealed class LmBootResponder
                 var index = R32(p, 28);
                 var ip = R32(p, 32);
                 var port = R32(p, 48);
+                Terminals?.SetInfo(this, cabId, index, ip, port);
                 return new[]
                 {
                     new LmOutbound(2, TerminalInfo3(cabId, index, ip, port), "ulg-push id=3 (terminal info)"),
@@ -189,7 +250,8 @@ public sealed class LmBootResponder
             case 8:
             {
                 var state = p.Length > 28 ? p[28] : (byte)0;
-                var ack = Header(32, 31, 1);
+                Terminals?.SetState(CabId, state);
+                var ack = Return31(p);
                 if (state == 10) return new[] { new LmOutbound(2, ack, "ulg-reply id=31 flag=1 (state 10)") };
                 var r = Header(56, 4, 0);
                 U32(r, 16, 0x006D6A80);
@@ -227,6 +289,7 @@ public sealed class LmBootResponder
                 // Card insert. Real LM (all captures): id 5 = the request echoed (+12 first 4 chip-id chars,
                 // +16 0x6d6000, +64 = 1) and an id 11 flag-1 reply (32 B, +12 = 2). Id 5 is also relayed to the other cabs.
                 var five = EntryCard5(p);
+                Terminals?.SetCard(CabId, p);
                 var r = Header(32, 11, 1);
                 U32(r, 12, 2);
                 EchoTail(r, p);
@@ -239,15 +302,41 @@ public sealed class LmBootResponder
             }
             case 12:
             {
+                Terminals?.SetPrepare(CabId, p);
                 var r = (byte[])p.Clone();
                 U16(r, 4, 6);
                 U32(r, 12, 0x1D8);
                 U32(r, 16, 0x006D6EE0);
-                return new[] { new LmOutbound(2, r, "ulg-reply id=6 (entry prepare echo)"), new LmOutbound(2, Header(32, 31, 1), "ulg-reply id=31 flag=1") };
+                // Official LM via the pass-through (2026-11-24): id 6 (LGSpreadPrepare) goes to every cab, not only the
+                // requester, like ids 3/4/5; the other cabs got nothing from the built-in LM.
+                return new[]
+                {
+                    new LmOutbound(2, r, "ulg-reply id=6 (entry prepare echo)"),
+                    new LmOutbound(2, Return31(p), "ulg-reply id=31 flag=1"),
+                    new LmOutbound(2, (byte[])r.Clone(), "ulg-relay id=6 (spread prepare)", ToOthers: true),
+                };
             }
+            case 27:
+            case 29:
+                // LGLiveRecvCheck / LGLiveAddInfo (one cab per match, at loading). The official LM returns a 31 for each
+                // (+12 = 1 for 27, 0 for 29) and broadcasts id 28 to every cab; the built-in LM left both unanswered.
+                {
+                    var r = Return31(p);
+                    if (id == 27) U32(r, 12, 1);
+                    return new[] { new LmOutbound(2, r, $"ulg-reply id=31 flag=1 (live {id})") };
+                }
             default:
                 return Array.Empty<LmOutbound>();
         }
+    }
+
+    /// <summary>The 32 B return (id 31 flag 1) the official LM sends for calls without a value: zeros, then the
+    /// request's last 8 bytes, which the cab uses to match the return to its call.</summary>
+    public static byte[] Return31(byte[] request)
+    {
+        var r = Header(32, 31, 1);
+        EchoTail(r, request);
+        return r;
     }
 
     public static byte[] EntryCard5(byte[] request)
@@ -270,8 +359,11 @@ public sealed class LmBootResponder
         return r;
     }
 
+    public const int Table9Slot0 = 16, Table9SlotSize = 204, Table9Slots = 4;
+
     public byte[] TerminalTable9(byte[] request, uint cabId, uint index, uint ip, uint port)
     {
+        if (Terminals is { } hub && hub.Snapshot() is { Count: > 0 } terms) return LiveTable9(request, terms);
         var r = Hex(LmTemplates.TerminalTableReply9);
         BootSettings?.ApplyTo9(r);
         U32(r, 16, cabId); U32(r, 20, index); U32(r, 28, ip); U32(r, 44, port);
@@ -281,12 +373,82 @@ public sealed class LmBootResponder
         return r;
     }
 
+    /// <summary>
+    /// [2026-11-24, GAPS G2] 9r from the store's terminal list, as the official LM builds it (all 14 9r of the
+    /// pass-through match, apart from the IP the LM sees the cab at): slot k (204 B from +16) = terminal k in join order, the rest of the slot zero except
+    /// +0 id, +4 index, +12 ip, +28 port, +52 0xffffffff, +60 0x00010000; and while the cab has a card entry
+    /// (ULG 12 seen): +32/+36/+44 1, +48 3, +56 2, +61 1, +62 0 in a match (state 8) else 1, +63..126 = ULG 12 [36, 100)
+    /// (name), +127..159 = ULG 11 [28, 61) (chip id string), +164..187 = ULG 12 [108, 132). Empty slots keep the
+    /// template bytes; the unix time at 220 only while one terminal is listed (slot 1 empty). Four slots fit
+    /// (832 on is another structure); a 5th cab and later are not listed (no capture with 5+ cabs).
+    /// </summary>
+    private byte[] LiveTable9(byte[] request, IReadOnlyList<LmTerminalHub.Terminal> terms)
+    {
+        var r = Hex(LmTemplates.TerminalTableReply9);
+        BootSettings?.ApplyTo9(r); // lands in empty slots only; occupied slots are rewritten below
+        var n = Math.Min(terms.Count, Table9Slots);
+        for (var k = 0; k < n; k++)
+        {
+            var t = terms[k];
+            var b = Table9Slot0 + Table9SlotSize * k;
+            r.AsSpan(b, Table9SlotSize).Clear();
+            U32(r, b + 0, t.Id); U32(r, b + 4, t.Index); U32(r, b + 12, t.Ip); U32(r, b + 28, t.Port);
+            U32(r, b + 52, 0xFFFFFFFF);
+            U32(r, b + 60, 0x00010000);
+            if (t.Prepare12 is { } e)
+            {
+                U32(r, b + 32, 1); U32(r, b + 36, 1); U32(r, b + 44, 1); U32(r, b + 48, 3); U32(r, b + 56, 2);
+                r[b + 61] = 1;
+                r[b + 62] = t.State == 8 ? (byte)0 : (byte)1;
+                Copy(e, 36, r, b + 63, 64);
+                if (t.Card11 is { } c) Copy(c, 28, r, b + 127, 33);
+                Copy(e, 108, r, b + 164, 24);
+            }
+        }
+        if (n == 1) U32(r, Table9Slot0 + Table9SlotSize, UnixNow);
+        foreach (var off in new[] { 780, 924, 1704, 2336 })
+            if (off >= Table9Slot0 + Table9SlotSize * n) Serial.CopyTo(r, off);
+        EchoTail(r, request);
+        return r;
+    }
+
+    private static void Copy(byte[] src, int from, byte[] dst, int to, int len)
+    {
+        var m = Math.Min(len, src.Length - from);
+        if (m > 0) src.AsSpan(from, m).CopyTo(dst.AsSpan(to, m));
+    }
+
     // ---------- clock sync (kind 4) ----------
     public IReadOnlyList<LmOutbound> OnClock(byte[] p)
     {
+        var mesh = LanMatching && Terminals is not null;
+        if (mesh && p.Length is 120 or 128 && R32(p, 8) == CabId && R32(p, 20) == CabId
+            && R32(p, 24) == uint.MaxValue && R32(p, 28) == uint.MaxValue)
+        {
+            // [GAPS G5] The cab's own clock list (120/128 B, +8 = +20 = its id, +24 ffffffff x2): the official LM keeps
+            // it to answer the other cabs' probes for this cab and relays it to them as is, with +12 = the LM id.
+            var owner = CabId;
+            Terminals!.SetClockList(owner, p);
+            var fwd = (byte[])p.Clone();
+            U32(fwd, 12, LmId);
+            return new[] { new LmOutbound(4, fwd, $"clock-relay {p.Length} (cab list)", ToOthers: true) };
+        }
         if (p.Length != 24 || p[0] != 0) return Array.Empty<LmOutbound>(); // cab's 128 B list needs no reply
         var target = R32(p, 12);
         var echo = p.AsSpan(16, 8);
+        if (mesh && target != LmId && target != CabId && Terminals!.ClockListOf(target) is { } cached)
+        {
+            // A probe for another cab: that cab's list, LM clock words refreshed (+0 clock | 2, +8 uptime, +36 = +4),
+            // +12 cleared, +20 the target, +24 the probe's echo.
+            var r = (byte[])cached.Clone();
+            BinaryPrimitives.WriteUInt64LittleEndian(r, (ClockMicros << 8) | 0x02);
+            BinaryPrimitives.WriteUInt64LittleEndian(r.AsSpan(8), UptimeMicros << 8);
+            U32(r, 12, 0);
+            U32(r, 20, target);
+            echo.CopyTo(r.AsSpan(24));
+            r.AsSpan(4, 4).CopyTo(r.AsSpan(36));
+            return new[] { new LmOutbound(4, r, $"clock-reply {r.Length} (peer list)") };
+        }
         if (target == LmId)
         {
             var r = Hex(LmTemplates.ClockListReply128);

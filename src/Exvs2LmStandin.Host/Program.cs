@@ -220,10 +220,20 @@ var handler = new MinimalUlgHandler();
 string? lmSerial = null;
 if (serialFile is not null && File.Exists(serialFile)) lmSerial = File.ReadAllText(serialFile).Trim();
 var responder = new LmBootResponder(listen, sessionPort, lmSerial) { BootSettings = cfg.LmSettings is { IsEmpty: false } bs ? bs : null };
+// [2026-11-24] Peer sync (lmSettings.peerSync, default on): one responder per cab sharing the store's terminal list,
+// like the official LM (GAPS G1/G2/G4). Off: the one shared responder, exactly as before.
+var peerTerminals = LmTerminalHub.For(cfg.LmSettings);
+var lanMatching = peerTerminals is not null && LmBootSettings.LanMatchingFor(cfg.LmSettings);
+LmBootResponder ResponderFor(LinkState l) => peerTerminals is null ? responder : l.Responder ??= new LmBootResponder(listen, sessionPort, lmSerial)
+{
+    BootSettings = responder.BootSettings, Notice15DelayMs = responder.Notice15DelayMs, Terminals = peerTerminals, LanMatching = lanMatching,
+};
 foreach (var l in (cfg.LmSettings ?? new LmBootSettings()).Describe()) log.Always("  lm setting  : " + l);
 if (cfg.LmSettings?.Raw is { Count: > 0 }) log.Warn("lmSettings.raw writes UNVERIFIED bytes into the boot info; cabs may misbehave");
 if (cfg.LmSettings?.Groups is { } lg && lg.Any(g => g?.BattleMode is int m && m != 0))
     log.Warn("lmSettings: battleMode other than 0 selects in-store (LAN) play on the real game; online matching may not start");
+if (lanMatching) log.Warn("lmSettings.lanMatching is on (EXPERIMENTAL): clock mesh between cabs only (not room formation); not yet tested on a real cab");
+else if (cfg.LmSettings?.LanMatching == true) log.Warn("lmSettings.lanMatching needs peerSync on; it is off");
 log.Always($"lm id=0x{responder.LmId:X8} serial={(lmSerial is null ? "placeholder" : "from file (not logged)")}");
 {
     var o = listen.GetAddressBytes();
@@ -310,7 +320,16 @@ async Task TickLoop(LinkState link)
         while (await timer.WaitForNextTickAsync(cts.Token))
         {
             if (!link.Ticking) return;
-            if ((DateTime.UtcNow - link.LastActivityUtc).TotalSeconds > idleStopSeconds)
+            var quietS = (DateTime.UtcNow - link.LastActivityUtc).TotalSeconds;
+            if (quietS > LmTerminalHub.LinkLostSeconds && link.Responder?.LinkLost() is { } left)
+            {
+                // [2026-11-24, GAPS G4] Like the official LM: after 20 s without a packet the other cabs hear this
+                // terminal is gone. The link itself stays until idleStopSeconds.
+                log.Event($"{CabLabel(link.Peer)}: no packets for {LmTerminalHub.LinkLostSeconds}s, told the other cabs it left");
+                foreach (var other in links.Values.Where(l => l.Ticking && !ReferenceEquals(l, link)).ToList())
+                    await SendReliable(other, sessionSocket!, sessionPort, other.Peer, other.Channel, left with { ToOthers = false, Why = left.Why + $" (from {link.Peer})" });
+            }
+            if (quietS > idleStopSeconds)
             {
                 log.Event(EventText.Disconnected(CabLabel(link.Peer), $"timeout, no packets for {idleStopSeconds}s"));
                 ui?.Notify(FriendlyText.Left(cabNames.Number(link.Peer), idleStopSeconds), LogLevel.Warn);
@@ -427,7 +446,7 @@ async Task HandleSession(ushort localPort, UdpClient s, IPEndPoint from, byte[] 
                         link.LastControlUtc = DateTime.UtcNow;
                     }
 
-                    outs.AddRange(responder.OnControl(rec.Payload));
+                    outs.AddRange(ResponderFor(link).OnControl(rec.Payload));
                     if (ctl.Type == ControlMessages.TypeHello && ctl.Flag == 0 && sendSessionRequest)
                         outs.Add(new LmOutbound(0, ControlMessages.SessionRequest(link.PeerId, link.ConnParam), "control-request type=0 (on hello)"));
                 }
@@ -441,7 +460,7 @@ async Task HandleSession(ushort localPort, UdpClient s, IPEndPoint from, byte[] 
                         var st = rec.Payload[28];
                         if (link.State != st) { link.State = st; EventOnce($"st:{from}:{st}", EventText.Status(CabLabel(from), st)); }
                     }
-                    var r = responder.OnUlg(rec.Payload);
+                    var r = ResponderFor(link).OnUlg(rec.Payload);
                     if (r.Count > 0) outs.AddRange(r);
                     else if (ulg.Id == UlgIds.NoticeTournamentState) Log("  (cab app-ack; no reply)");
                     else
@@ -454,7 +473,7 @@ async Task HandleSession(ushort localPort, UdpClient s, IPEndPoint from, byte[] 
                 else if (rec.Subtype == 4)
                 {
                     Log($"  clock kind=4 len={rec.Payload.Length}");
-                    outs.AddRange(responder.OnClock(rec.Payload));
+                    outs.AddRange(ResponderFor(link).OnClock(rec.Payload));
                 }
                 else
                 {
@@ -783,6 +802,8 @@ sealed class LinkState(IPEndPoint peer)
     public DateTime? LastMsgUtc { get; set; }
     public byte? State { get; set; }
     public int Cards { get; set; }
+    /// <summary>[2026-11-24] This cab's own LM responder when peer sync is on (null = the shared one).</summary>
+    public LmBootResponder? Responder { get; set; }
 
     public void ResetSession()
     {
