@@ -306,6 +306,14 @@ do for cab 1, which boots. The 13:15 run had no ctl-0 mesh and still retried, so
 targets, or a wait for them, from the 9r slots, not only from the peer list. Not proven on a cab yet: why the retry then registers, and that the black
 screen is this half-registered state.
 
+**Why each cab only listed the cabs after it in Team Select (2026-11-25).** A cab's own list is index/value pairs from
++40 (index u32, value u32). The value's second byte is normally 1, but a cab sometimes sends 2 there (pass-through:
+cab 1 at its first boot, cab 3 twice later). The official LM relays the list to the other cabs as is, but every probe
+answer it gives for that cab has 1 in every entry (all 26 peer answers in the run). The stand-in answered probes with the
+cab's raw copy. A newcomer learns the earlier cabs only from those probe answers, while the earlier cabs learn it from
+the relay, so in the live 4-cab test (14:16 PT) cab 1 listed 2-4, cab 2 listed 3-4, cab 3 listed 4 and cab 4 nobody.
+The stand-in now sets that byte to 1 in its probe answers; the kept copy and the relay stay as the cab sent them.
+
 **Not seen yet:** in-store matching itself (battleMode 1-6: ULG 7, 13, 14, 30). Every capture so far is online
 (battleMode 0); the built-in LM does not answer those calls.
 
