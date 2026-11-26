@@ -135,9 +135,9 @@ public sealed class LmBootResponder
                     var ids = all.Where(t => !t.HasInfo || t.Id == CabId).Select(t => t.Id).ToList();
                     ids.Add(LmId);
                     ids.AddRange(all.Where(t => t.HasInfo && t.Id != CabId).Select(t => t.Id));
-                    var outs = ids.Select(id => new LmOutbound(0, SessionRequest(id), id == CabId ? "control-request type=0 (cab)" : id == LmId ? "control-request type=0 (lm)" : "control-request type=0 (peer)")).ToList();
+                    var outs = ids.Select(id => new LmOutbound(0, SessionRequest(id, withContext: true), id == CabId ? "control-request type=0 (cab)" : id == LmId ? "control-request type=0 (lm)" : "control-request type=0 (peer)")).ToList();
                     outs.Add(new LmOutbound(0, r, "control-reply type=13"));
-                    outs.AddRange(ids.Select(id => new LmOutbound(0, SessionRequest(id), "control-relay type=0 (peer list)", ToOthers: true)));
+                    outs.AddRange(ids.Select(id => new LmOutbound(0, SessionRequest(id, withContext: true), "control-relay type=0 (peer list)", ToOthers: true)));
                     return outs;
                 }
                 return new[]
@@ -152,7 +152,7 @@ public sealed class LmBootResponder
                 // Test menu "Exit & Save" (cab sends ULG 8 state 11 + ctl 3). Real LM (10 of 10 captures):
                 // ctl 0 request (+16 0x20e340, +24 cab id) and a ctl 3 reply with +16 = 1. We sent +16 = 0 and the cab crashed.
                 if (R32(p, 24) != 0) CabId = R32(p, 24);
-                var req = LeaveNotice(CabId);
+                var req = LeaveNotice(CabId, withContext: Mesh is not null);
                 if (Mesh is null) U32(req, 12, 0x27E);
                 var r = Header(32, 3, 1);
                 U32(r, 16, 1);
@@ -183,12 +183,13 @@ public sealed class LmBootResponder
 
     /// <summary>The terminal-gone notice (ctl 0, +16 0x20e340, +24 the departed id). +12 is LM junk (0x27e in the boot
     /// captures, 0x1e0 on 2026-11-24). Peer sync uses 0x1e0; the legacy ctl-3 path overrides it to 0x27e.</summary>
-    public static byte[] LeaveNotice(uint id)
+    public static byte[] LeaveNotice(uint id, bool withContext = false)
     {
         var req = Header(40, 0, 0);
         U32(req, 12, 0x1E0);
         U32(req, 16, 0x0020E340);
         U32(req, 24, id);
+        if (withContext) RequestContext.CopyTo(req, 32);
         return req;
     }
 
@@ -197,16 +198,25 @@ public sealed class LmBootResponder
     public LmOutbound? LinkLost()
     {
         if (Mesh is not { } hub || CabId == 0 || !hub.Leave(this, CabId)) return null;
-        return new LmOutbound(0, LeaveNotice(CabId), "control-relay type=0 (cab left: link lost)", ToOthers: true);
+        return new LmOutbound(0, LeaveNotice(CabId, withContext: true), "control-relay type=0 (cab left: link lost)", ToOthers: true);
     }
 
-    public static byte[] SessionRequest(uint id)
+    public static byte[] SessionRequest(uint id, bool withContext = false)
     {
         var r = Header(40, 0, 0);
         U32(r, 16, 0x0020E310);
         U32(r, 24, id);
+        if (withContext) RequestContext.CopyTo(r, 32);
         return r;
     }
+
+    /// <summary>[2026-11-25 16:43 PT] The last 8 bytes of every ctl 0 request the LM starts (peer list +16 0x20e310,
+    /// cab-left +16 0x20e340). The official LM puts a nonzero context there (a pointer on its side, the same for the
+    /// whole run, 188 of 188 in the 2026-11-24 pass-through) and each cab answers every request with a ctl 0/1 that
+    /// echoes it (+12 = 1), within about 30 ms. Ours sent zeros: in the 16:43 PT peerSync-on boot the 4 cabs answered
+    /// none of the 40 peer-list requests (official run: 40 of 40), and cabs 2-4, the ones told about other cabs, stopped after their own clock
+    /// list (no ULG 22) and retried 5 s later. Any stable nonzero value: the cab only echoes it.</summary>
+    public static readonly byte[] RequestContext = { 0x40, 0x00, 0x4D, 0x4C, 0xF6, 0x7F, 0x00, 0x00 };
 
     // ---------- ULG (kind 2) ----------
     public IReadOnlyList<LmOutbound> OnUlg(byte[] p)
@@ -454,6 +464,29 @@ public sealed class LmBootResponder
     }
 
     // ---------- clock sync (kind 4) ----------
+    /// <summary>[2026-11-25] An LM's own clock list (kind 4) without the clock words: +20 the LM id, +32 the entry count,
+    /// then (index u32, value u32) entries with value = byte | 0x100: 0 = 1, 4-7 the id bytes, 8-9 the port (low, high),
+    /// 0x10-0x13 the IPv4 octets. Entries other than index 0 whose byte is 0 are left out (official LM at 10.245.0.2:
+    /// no 0x12, 120 B). Checked against both official captures (11/17 at .245: 128 B; 11/24 pass-through: 120 B).</summary>
+    public static byte[] LmClockList(uint lmId, IPAddress lmAddress, ushort port)
+    {
+        var ip = lmAddress.MapToIPv4().GetAddressBytes();
+        var entries = new List<(uint Index, byte Value)> { (0, 1) };
+        for (var i = 0; i < 4; i++) entries.Add(((uint)(4 + i), (byte)(lmId >> (8 * i))));
+        entries.Add((8, (byte)port)); entries.Add((9, (byte)(port >> 8)));
+        for (var i = 0; i < 4; i++) entries.Add(((uint)(0x10 + i), ip.Length == 4 ? ip[i] : (byte)0));
+        var kept = entries.Where(e => e.Index == 0 || e.Value != 0).ToList();
+        var r = new byte[40 + 8 * kept.Count];
+        U32(r, 20, lmId);
+        U32(r, 32, (uint)kept.Count);
+        for (var k = 0; k < kept.Count; k++)
+        {
+            U32(r, 40 + 8 * k, kept[k].Index);
+            U32(r, 44 + 8 * k, 0x100u | kept[k].Value);
+        }
+        return r;
+    }
+
     public IReadOnlyList<LmOutbound> OnClock(byte[] p)
     {
         // [2026-11-25] With peer sync on, always (was: only with LanMatching). The cabs probe every terminal they were
@@ -495,16 +528,19 @@ public sealed class LmBootResponder
         {
             if (mesh)
             {
-                // [2026-11-25 16:25 PT] Official LM, every probe for the LM in the pass-through run: 120 B, 10 entries
-                // (no index 0x12), +0 LM clock | 2, +8 uptime, +36 = +4. The 128 B / 11-entry template below (11/17,
-                // one cab) was the only byte-level difference left in a 4-cab boot replay with peerSync on.
-                var m = Hex(LmTemplates.ClockListReplyLm120);
+                // [2026-11-25 16:43 PT] The LM's own list describes the LM: index 0 = 1 (the LM), 4-7 its id bytes,
+                // 8-9 its session port, 0x10-0x13 its IPv4 address; entries whose byte is 0 are left out. The official
+                // 120 B / 10-entry answer (4b16ac1) was the pass-through LM's own (id 0x0201b08a at 10.245.0.2, so no
+                // 0x12); sent by our LM at 192.168.1.245 it named another LM. For this LM that is 11 entries, 128 B,
+                // byte-for-byte the 11/17 capture of the official LM at .245. Clock words as the official answers:
+                // +0 LM clock | 2, +8 uptime, +36 = +4.
+                var m = LmClockList(LmId, LmAddress, LmSessionPort);
                 BinaryPrimitives.WriteUInt64LittleEndian(m, (ClockMicros << 8) | 0x02);
                 BinaryPrimitives.WriteUInt64LittleEndian(m.AsSpan(8), UptimeMicros << 8);
                 U32(m, 20, LmId);
                 echo.CopyTo(m.AsSpan(24));
                 m.AsSpan(4, 4).CopyTo(m.AsSpan(36));
-                return new[] { new LmOutbound(4, m, "clock-reply 120 (lm)") };
+                return new[] { new LmOutbound(4, m, $"clock-reply {m.Length} (lm)") };
             }
             var r = Hex(LmTemplates.ClockListReply128);
             BinaryPrimitives.WriteUInt64LittleEndian(r.AsSpan(8), (UptimeMicros << 8) | 0x80);

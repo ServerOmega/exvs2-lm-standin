@@ -268,15 +268,81 @@ public class LmPeerSyncTests
         Assert.Equal(list[40..], reply.Payload[40..]);
 
         Assert.Equal(40, Assert.Single(a.OnClock(Probe(A))).Payload.Length); // self: the 40 B answer as before
-        // The LM itself: the official LM's own list, 120 B with 10 entries (pass-through 2026-11-24, all 14 answers).
+        // The LM itself: this LM's own list (id, port 48000, 192.168.1.245): 11 entries, 128 B, the same entries as the
+        // official LM at .245 (11/17). The pass-through LM's 120 B answer named that LM (10.245.0.2), not ours.
         var lm = Assert.Single(a.OnClock(Probe(a.LmId))).Payload;
-        Assert.Equal(120, lm.Length);
-        Assert.Equal(10u, U(lm, 32));
+        Assert.Equal(128, lm.Length);
+        Assert.Equal(11u, U(lm, 32));
         Assert.Equal(2, lm[0] & 0xFF);
         Assert.Equal(a.LmId, U(lm, 20));
         Assert.Equal(Probe(a.LmId)[16..24], lm[24..32]);
         Assert.Equal(U(lm, 4), U(lm, 36));
-        Assert.DoesNotContain(Enumerable.Range(0, 10), k => U(lm, 40 + 8 * k) == 0x12);
+        Assert.Equal(Entries(At245), lm[40..]);
+    }
+
+    // ---------- [2026-11-25 16:43 PT] the LM's own clock list and the ctl 0 request context ----------
+
+    // Entries (index, value) of the official LM's own list in the two captures (not ids of any cab).
+    static readonly (uint, uint)[] At245 = { (0, 0x101), (4, 0x140), (5, 0x164), (6, 0x102), (7, 0x1F5), (8, 0x180), (9, 0x1BB),
+        (0x10, 0x1C0), (0x11, 0x1A8), (0x12, 0x101), (0x13, 0x1F5) };
+    static readonly (uint, uint)[] Pass = { (0, 0x101), (4, 0x18A), (5, 0x1B0), (6, 0x101), (7, 0x102), (8, 0x180), (9, 0x1BB),
+        (0x10, 0x10A), (0x11, 0x1F5), (0x13, 0x102) };
+    static byte[] Entries((uint, uint)[] e)
+    {
+        var b = new byte[8 * e.Length];
+        for (var k = 0; k < e.Length; k++) { W(b, 8 * k, e[k].Item1); W(b, 8 * k + 4, e[k].Item2); }
+        return b;
+    }
+
+    [Fact]
+    public void Lm_clock_list_matches_both_official_lms()
+    {
+        // 11/17: official LM at 192.168.1.245 (id f5026440): 11 entries, 128 B (LmTemplates.ClockListReply128).
+        var at245 = LmBootResponder.LmClockList(0xF5026440, IPAddress.Parse("192.168.1.245"), 48000);
+        Assert.Equal(128, at245.Length);
+        Assert.Equal(11u, U(at245, 32));
+        Assert.Equal(Entries(At245), at245[40..]);
+        // 11/24 pass-through: the official LM (id 0201b08a) at 10.245.0.2: the 0 octet is left out, 10 entries, 120 B.
+        var pass = LmBootResponder.LmClockList(0x0201B08A, IPAddress.Parse("10.245.0.2"), 48000);
+        Assert.Equal(120, pass.Length);
+        Assert.Equal(10u, U(pass, 32));
+        Assert.Equal(Entries(Pass), pass[40..]);
+    }
+
+    [Fact]
+    public void Peer_sync_on_ctl0_requests_carry_a_nonzero_context_like_the_official_lm()
+    {
+        var hub = new LmTerminalHub();
+        var a = Cab(hub); var b = Cab(hub);
+        Boot(a, A, 0);
+        b.OnControl(Ctl(2, B));
+        var outs = b.OnControl(Ctl(13, B));
+        var reqs = outs.Where(o => o.Kind == 0 && U(o.Payload, 16) == 0x0020E310).ToList();
+        Assert.Equal(6, reqs.Count); // [B, LM, A] to B and to the others
+        Assert.All(reqs, o => Assert.Equal(LmBootResponder.RequestContext, o.Payload[32..40]));
+        Assert.NotEqual(new byte[8], LmBootResponder.RequestContext);
+        // The 13 reply still echoes the cab's own tail.
+        Assert.Equal(Tail, outs.Single(o => Id(o.Payload) == 13).Payload[^8..]);
+        // The cab's ctl 0/1 answer (echoes the context, +12 = 1) needs no reply.
+        var ack = new byte[32]; W(ack, 0, 32); BinaryPrimitives.WriteUInt16LittleEndian(ack.AsSpan(6), 1); W(ack, 12, 1);
+        LmBootResponder.RequestContext.CopyTo(ack, 24);
+        Assert.Empty(b.OnControl(ack));
+        // Cab-left notices (exit, link lost) carry it too.
+        var exit = b.OnControl(Ctl(3, B, idAt: 24));
+        Assert.Contains(exit, o => U(o.Payload, 16) == 0x0020E340);
+        Assert.All(exit.Where(o => U(o.Payload, 16) == 0x0020E340), o => Assert.Equal(LmBootResponder.RequestContext, o.Payload[32..40]));
+        Assert.Equal(LmBootResponder.RequestContext, a.LinkLost()!.Payload[32..40]);
+    }
+
+    [Fact]
+    public void Peer_sync_off_ctl0_requests_keep_the_old_zero_tail()
+    {
+        var r = Cab(null);
+        r.OnControl(Ctl(2, A));
+        var outs = r.OnControl(Ctl(13, A));
+        Assert.All(outs.Where(o => U(o.Payload, 16) == 0x0020E310), o => Assert.Equal(new byte[8], o.Payload[32..40]));
+        var exit = r.OnControl(Ctl(3, A, idAt: 24));
+        Assert.All(exit.Where(o => U(o.Payload, 16) == 0x0020E340), o => Assert.Equal(new byte[8], o.Payload[32..40]));
     }
 
     [Fact]
@@ -328,9 +394,9 @@ public class LmPeerSyncTests
         Assert.Equal(B, U(reg[1].Payload, 12));
         Assert.Equal(new[] { A, B }, Table9Ids(reg.Single(o => Id(o.Payload) == 9).Payload));
 
-        // The probes it sends next: itself 40 B, the LM 120 B, cab A = A's own list with the probe's echo.
+        // The probes it sends next: itself 40 B, the LM 128 B (its own list at .245), cab A = A's own list with the probe's echo.
         Assert.Equal(40, Assert.Single(b.Handle(4, Probe(B), out _, out _)).Payload.Length);
-        Assert.Equal(120, Assert.Single(b.Handle(4, Probe(b.LmId), out _, out _)).Payload.Length);
+        Assert.Equal(128, Assert.Single(b.Handle(4, Probe(b.LmId), out _, out _)).Payload.Length);
         var forA = Assert.Single(b.Handle(4, Probe(A), out _, out _));
         Assert.False(forA.ToOthers);
         Assert.Equal(128, forA.Payload.Length);
