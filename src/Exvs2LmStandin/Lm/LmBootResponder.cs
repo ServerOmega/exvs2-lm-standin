@@ -216,7 +216,10 @@ public sealed class LmBootResponder
     /// echoes it (+12 = 1), within about 30 ms. Ours sent zeros: in the 16:43 PT peerSync-on boot the 4 cabs answered
     /// none of the 40 peer-list requests (official run: 40 of 40), and cabs 2-4, the ones told about other cabs, stopped after their own clock
     /// list (no ULG 22) and retried 5 s later. Any stable nonzero value: the cab only echoes it.</summary>
-    public static readonly byte[] RequestContext = { 0x40, 0x00, 0x4D, 0x4C, 0xF6, 0x7F, 0x00, 0x00 };
+    /// [2026-11-25 21:53 PT] One context for everything the LM starts: the official LM uses the same 8 bytes on its ctl 0
+    /// requests and on its ULG pushes (3, 15; the cab's ULG 31 / ctl 0/1 answers echo it). Ours had 40004d4c on ctl 0
+    /// and the push templates' 400159cc; now both use the templates' value.
+    public static readonly byte[] RequestContext = Convert.FromHexString(LmTemplates.TerminalInfo3)[^8..];
 
     // ---------- ULG (kind 2) ----------
     public IReadOnlyList<LmOutbound> OnUlg(byte[] p)

@@ -335,6 +335,19 @@ public class LmPeerSyncTests
     }
 
     [Fact]
+    public void Peer_sync_on_ctl0_requests_and_ulg_pushes_share_one_context()
+    {
+        // Official LM: the same 8 bytes end its ctl 0 requests and its ULG 3 pushes (the cab echoes them back).
+        var hub = new LmTerminalHub();
+        var a = Cab(hub);
+        a.OnControl(Ctl(2, A));
+        var req = a.OnControl(Ctl(13, A)).First(o => o.Kind == 0 && U(o.Payload, 16) == 0x0020E310).Payload;
+        var push = a.OnUlg(Terminal9(A, 0)).First(o => o.Kind == 2 && Id(o.Payload) == 3).Payload;
+        Assert.Equal(push[^8..], req[^8..]);
+        Assert.NotEqual(new byte[8], req[^8..]);
+    }
+
+    [Fact]
     public void Peer_sync_off_ctl0_requests_keep_the_old_zero_tail()
     {
         var r = Cab(null);
