@@ -255,7 +255,10 @@ public sealed class LmBootResponder
                     new(2, TerminalInfo3(cabId, index, ip, port), "ulg-push id=3 (terminal info)"),
                     new(2, TerminalInfo3(cabId, index, ip, port), "ulg-relay id=3 (new terminal)", ToOthers: true),
                 };
-                if (Terminals is { } listed)
+                // Official LM (pass-through 2026-11-24, every boot): the newcomer gets only its own id 3; it learns the
+                // earlier cabs from the ctl 0 peer list, the live 9r and the probe answers (peerSync). So the extra id 3
+                // below is only a mesh-off stopgap; live 2026-11-25 16:17 PT it did not make later cabs list earlier ones.
+                if (Mesh is null && Terminals is { } listed)
                 {
                     foreach (var t in listed.Snapshot())
                     {

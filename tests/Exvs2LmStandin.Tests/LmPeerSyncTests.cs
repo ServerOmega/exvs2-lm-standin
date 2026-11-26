@@ -310,15 +310,14 @@ public class LmPeerSyncTests
         Assert.Equal(new[] { B, b.LmId, A }, PeerIds(ctl.Where(o => !o.ToOthers)));
         Assert.Equal(new[] { B, b.LmId, A }, PeerIds(ctl.Where(o => o.ToOthers)));
 
-        // ULG 9: push 3 for the newcomer (to it and the others), then id 3 for each earlier cab (to the newcomer), then the 9r.
+        // ULG 9 (official, peerSync on): push 3 for the newcomer (to it and the others), then the 9r. No id 3 for the
+        // earlier cabs: the newcomer learns them from the peer list, the 9r and the probe answers.
         var reg = b.Handle(2, Terminal9(B, 1), out _, out _);
-        Assert.Equal(new[] { 3, 3, 3, 9 }, reg.Select(o => (int)Id(o.Payload)).ToArray());
+        Assert.Equal(new[] { 3, 3, 9 }, reg.Select(o => (int)Id(o.Payload)).ToArray());
         Assert.Equal(B, U(reg[0].Payload, 24));
         Assert.False(reg[0].ToOthers);
         Assert.True(reg[1].ToOthers);
         Assert.Equal(B, U(reg[1].Payload, 12));
-        Assert.False(reg[2].ToOthers);
-        Assert.Equal(A, U(reg[2].Payload, 12));
         Assert.Equal(new[] { A, B }, Table9Ids(reg.Single(o => Id(o.Payload) == 9).Payload));
 
         // The probes it sends next: itself 40 B, the LM 128 B, cab A = A's own list with the probe's echo.

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **In-store team list: peerSync on is the official behaviour; the extra id 3 is mesh-off only (2026-11-25, 16:17 PT).**
+  Build 1537 (cd19f1e) still showed cab 1 listing 2-4, cab 2 listing 3-4, cab 3 listing 4 and cab 4 nobody: the
+  newcomers did get id 3 for every earlier cab, but `bootSettings` was null so peerSync (and the whole mesh) was off.
+  The official LM (pass-through 2026-11-24) never sends a newcomer id 3 for earlier cabs; it gives every cab the ctl 0
+  peer list on each join, fills the newcomer's 9r with every cab, answers its probes for earlier cabs with their
+  clock lists and relays each cab's list to the others. The stand-in does the same with `lmSettings.peerSync: true`.
+  The extra id 3 is now sent only with peerSync off, as a stopgap.
+
 - **Fix: later cabs still listed nobody on the in-store team list when peerSync was off (2026-11-25, 15:13 PT).**
   ULG 9 already relayed id 3 for the new cab to the cabs already running, but the newcomer was never told about
   those earlier cabs. With `bootSettings` missing (data copy or Saving the LM settings form can drop `peerSync`),
