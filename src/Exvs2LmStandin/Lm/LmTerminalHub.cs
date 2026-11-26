@@ -22,6 +22,8 @@ public sealed class LmTerminalHub
         public byte[]? Prepare12 { get; set; }
         public byte? State { get; set; }
         public byte[]? ClockList { get; set; }
+        /// <summary>[2026-11-25 22:10 PT] The cab sent ULG 22 (finished registering) since its last hello.</summary>
+        public bool Booted { get; set; }
 
         public Terminal Copy() => (Terminal)MemberwiseClone();
     }
@@ -59,7 +61,7 @@ public sealed class LmTerminalHub
     public void Join(object owner, uint id) { if (id == 0) return; lock (_gate) GetOrAdd(owner, id); }
 
     /// <summary>The cab rebooted (hello): its card entry is gone and it is joining again (no ULG 9 yet); its place is kept.</summary>
-    public void Rebooted(uint id) { lock (_gate) { if (_list.FirstOrDefault(t => t.Id == id) is { } t) { t.HasInfo = false; t.Card11 = null; t.Prepare12 = null; t.State = null; t.ClockList = null; } } }
+    public void Rebooted(uint id) { lock (_gate) { if (_list.FirstOrDefault(t => t.Id == id) is { } t) { t.HasInfo = false; t.Card11 = null; t.Prepare12 = null; t.State = null; t.ClockList = null; t.Booted = false; } } }
 
     /// <summary>ULG 9 (the cab's own terminal info).</summary>
     public void SetInfo(object owner, uint id, uint index, uint ip, uint port)
@@ -72,6 +74,8 @@ public sealed class LmTerminalHub
     public void SetPrepare(uint id, byte[] prepare12) { lock (_gate) { if (_list.FirstOrDefault(t => t.Id == id) is { } t) t.Prepare12 = (byte[])prepare12.Clone(); } }
     public void SetState(uint id, byte state) { lock (_gate) { if (_list.FirstOrDefault(t => t.Id == id) is { } t) t.State = state; } }
     public void SetClockList(uint id, byte[] list) { lock (_gate) { if (_list.FirstOrDefault(t => t.Id == id) is { } t) t.ClockList = (byte[])list.Clone(); } }
+    public void SetBooted(uint id) { lock (_gate) { if (_list.FirstOrDefault(t => t.Id == id) is { } t) t.Booted = true; } }
+    public bool IsBooted(uint id) { lock (_gate) return _list.FirstOrDefault(t => t.Id == id)?.Booted ?? false; }
     public byte[]? ClockListOf(uint id) { lock (_gate) return _list.FirstOrDefault(t => t.Id == id)?.ClockList; }
 
     /// <summary>The cab left (Exit &amp; Save, link lost). Removed only when <paramref name="owner"/> still owns the
