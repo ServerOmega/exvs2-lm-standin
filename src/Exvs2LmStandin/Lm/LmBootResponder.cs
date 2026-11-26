@@ -6,7 +6,8 @@ namespace Exvs2LmStandin.Lm;
 
 /// <summary>One message to send: c4 kind (0 control, 2 ULG, 4 clock), payload, and an optional delay.</summary>
 /// <summary>ToOthers: the real LM relays this to every other linked cab (terminal hub), not the requester.</summary>
-public sealed record LmOutbound(byte Kind, byte[] Payload, string Why, int DelayMs = 0, bool ToOthers = false);
+/// <summary>BootedOnly (with ToOthers): only to cabs that finished registering (ULG 22), see <see cref="LmBootResponder.AnnounceAfterBoot"/>.</summary>
+public sealed record LmOutbound(byte Kind, byte[] Payload, string Why, int DelayMs = 0, bool ToOthers = false, bool BootedOnly = false);
 
 /// <summary>
 /// Replays the real LM's behaviour from a fresh cab boot (capture 2026-11-17 13:36 PT):
@@ -64,6 +65,17 @@ public sealed class LmBootResponder
     /// (9r table, ctl 13, exit, link lost) is the da595d9 one-cab answer even if a list is attached: the live multi-cab
     /// 9r black-screened cabs 2-4 (13:15 PT).</summary>
     private LmTerminalHub? Mesh => PeerSync ? Terminals : null;
+
+    /// <summary>[2026-11-25 22:10 PT] Peer sync, announced only after boot. Live with the official-style mesh (16:43,
+    /// 21:53, 22:06 PT) the first cab booted every time and each later cab, the ones told about other cabs during their
+    /// boot, stalled after their own clock list (no ULG 22) and black-screened. With this on, every cab boots exactly as
+    /// the first one did (ctl 13 list = itself + the LM, 9r = only itself, its clock list kept but not relayed), and on
+    /// its ULG 22 the LM tells it about the cabs already booted and tells them about it, the way a running cab hears
+    /// about a newcomer (ctl 0 peer list, ULG 3, clock lists). Relays during a boot go only to booted cabs.</summary>
+    public bool AnnounceAfterBoot { get; set; }
+    private bool Deferring => AnnounceAfterBoot && Mesh is not null;
+    /// <summary>The cab finished registering (ULG 22) since its last hello; true when not deferring.</summary>
+    public bool Booted => !Deferring || CabId == 0 || Terminals!.IsBooted(CabId);
     /// <summary>[2026-11-24] In-store (LAN) matching support (GAPS G5/M1). Since 2026-11-25 the clock mesh it used to switch
     /// on comes with <see cref="PeerSync"/> (a listed cab must be able to clock-sync with the others), so this changes no
     /// reply for now; kept for the settings file and later in-store matching work.</summary>
@@ -125,6 +137,16 @@ public sealed class LmBootResponder
                 var r = Header(32, 13, 1);
                 U32(r, 16, 1);
                 EchoTail(r, p);
+                if (Deferring && CabId != 0)
+                {
+                    Mesh!.Join(this, CabId);
+                    return new[]
+                    {
+                        new LmOutbound(0, SessionRequest(CabId, withContext: true), "control-request type=0 (cab)"),
+                        new LmOutbound(0, SessionRequest(LmId, withContext: true), "control-request type=0 (lm)"),
+                        new LmOutbound(0, r, "control-reply type=13"),
+                    };
+                }
                 if (Mesh is { } mesh && CabId != 0)
                 {
                     mesh.Join(this, CabId);
@@ -221,6 +243,39 @@ public sealed class LmBootResponder
     /// and the push templates' 400159cc; now both use the templates' value.
     public static readonly byte[] RequestContext = Convert.FromHexString(LmTemplates.TerminalInfo3)[^8..];
 
+    /// <summary>Deferred peer sync, on this cab's first ULG 22: mark it booted, then send it and every booted cab the
+    /// official peer list (this cab, the LM, the other booted cabs), ULG 3 both ways, and the clock lists both ways.</summary>
+    private List<LmOutbound> AnnounceBooted()
+    {
+        var hub = Terminals!;
+        hub.SetBooted(CabId);
+        var others = hub.Snapshot().Where(t => t.Booted && t.HasInfo && t.Id != CabId).ToList();
+        var outs = new List<LmOutbound>();
+        if (others.Count == 0) return outs;
+        var ids = new List<uint> { CabId, LmId };
+        ids.AddRange(others.Select(t => t.Id));
+        foreach (var id in ids)
+            outs.Add(new LmOutbound(0, SessionRequest(id, withContext: true), id == CabId ? "control-request type=0 (cab, booted)" : id == LmId ? "control-request type=0 (lm, booted)" : "control-request type=0 (peer, booted)"));
+        foreach (var id in ids)
+            outs.Add(new LmOutbound(0, SessionRequest(id, withContext: true), "control-relay type=0 (peer list, booted)", ToOthers: true, BootedOnly: true));
+        if (hub.Snapshot().FirstOrDefault(t => t.Id == CabId) is { HasInfo: true } me)
+            outs.Add(new LmOutbound(2, TerminalInfo3(me.Id, me.Index, me.Ip, me.Port), "ulg-relay id=3 (booted terminal)", ToOthers: true, BootedOnly: true));
+        foreach (var t in others)
+            outs.Add(new LmOutbound(2, TerminalInfo3(t.Id, t.Index, t.Ip, t.Port), "ulg-push id=3 (booted terminal)"));
+        if (hub.ClockListOf(CabId) is { } mine)
+        {
+            var fwd = (byte[])mine.Clone(); U32(fwd, 12, LmId);
+            outs.Add(new LmOutbound(4, fwd, $"clock-relay {fwd.Length} (cab list, booted)", ToOthers: true, BootedOnly: true));
+        }
+        foreach (var t in others)
+        {
+            if (t.ClockList is not { } theirs) continue;
+            var fwd = (byte[])theirs.Clone(); U32(fwd, 12, LmId);
+            outs.Add(new LmOutbound(4, fwd, $"clock-relay {fwd.Length} (cab list of a booted cab)"));
+        }
+        return outs;
+    }
+
     // ---------- ULG (kind 2) ----------
     public IReadOnlyList<LmOutbound> OnUlg(byte[] p)
     {
@@ -266,8 +321,8 @@ public sealed class LmBootResponder
                 var outs = new List<LmOutbound>
                 {
                     new(2, TerminalInfo3(cabId, index, ip, port), "ulg-push id=3 (terminal info)"),
-                    new(2, TerminalInfo3(cabId, index, ip, port), "ulg-relay id=3 (new terminal)", ToOthers: true),
                 };
+                if (!Deferring) outs.Add(new(2, TerminalInfo3(cabId, index, ip, port), "ulg-relay id=3 (new terminal)", ToOthers: true));
                 // Official LM (pass-through 2026-11-24, every boot): the newcomer gets only its own id 3; it learns the
                 // earlier cabs from the ctl 0 peer list, the live 9r and the probe answers (peerSync). So the extra id 3
                 // below is only a mesh-off stopgap; live 2026-11-25 16:17 PT it did not make later cabs list earlier ones.
@@ -289,11 +344,10 @@ public sealed class LmBootResponder
                 U32(r, 32, LmSessionPort);
                 EchoTail(r, p);
                 var n = Hex(LmTemplates.Notice15);
-                return new[]
-                {
-                    new LmOutbound(2, r, "ulg-reply id=22 flag=1 (software version)"),
-                    new LmOutbound(2, n, "ulg-push id=15", (int)Notice15DelayMs),
-                };
+                var done = new List<LmOutbound> { new(2, r, "ulg-reply id=22 flag=1 (software version)") };
+                if (Deferring && CabId != 0 && !Terminals!.IsBooted(CabId)) done.AddRange(AnnounceBooted());
+                done.Add(new LmOutbound(2, n, "ulg-push id=15", (int)Notice15DelayMs));
+                return done;
             }
             case 8:
             {
@@ -411,7 +465,12 @@ public sealed class LmBootResponder
 
     public byte[] TerminalTable9(byte[] request, uint cabId, uint index, uint ip, uint port)
     {
-        if (Mesh is { } hub && hub.Snapshot() is { Count: > 0 } terms) return LiveTable9(request, terms);
+        if (Mesh is { } hub && hub.Snapshot() is { Count: > 0 } all)
+        {
+            // Deferred peer sync: a booting cab's table lists only itself (as the first cab's always did).
+            var terms = Deferring ? all.Where(t => t.Id == cabId).ToList() : all;
+            if (terms.Count > 0) return LiveTable9(request, terms);
+        }
         var r = Hex(LmTemplates.TerminalTableReply9);
         BootSettings?.ApplyTo9(r);
         U32(r, 16, cabId); U32(r, 20, index); U32(r, 28, ip); U32(r, 44, port);
@@ -504,7 +563,8 @@ public sealed class LmBootResponder
             Terminals!.SetClockList(owner, p);
             var fwd = (byte[])p.Clone();
             U32(fwd, 12, LmId);
-            return new[] { new LmOutbound(4, fwd, $"clock-relay {p.Length} (cab list)", ToOthers: true) };
+            if (Deferring && !Booted) return Array.Empty<LmOutbound>(); // relayed with the announcement after ULG 22
+            return new[] { new LmOutbound(4, fwd, $"clock-relay {p.Length} (cab list)", ToOthers: true, BootedOnly: Deferring) };
         }
         if (p.Length != 24 || p[0] != 0) return Array.Empty<LmOutbound>(); // cab's 128 B list needs no reply
         var target = R32(p, 12);

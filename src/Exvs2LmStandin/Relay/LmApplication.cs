@@ -44,6 +44,10 @@ public sealed class LmApplication
     public uint LmId => _responder.LmId;
     /// <summary>The cab's terminal id once it said it (hello, ctl 13, ULG 9); 0 before.</summary>
     public uint CabId => _responder.CabId;
+    /// <summary>Finished registering (ULG 22); true unless peer sync is deferring this cab's announcement.</summary>
+    public bool Booted => _responder.Booted;
+    /// <summary>[2026-11-25 22:10 PT] See <see cref="LmBootResponder.AnnounceAfterBoot"/>; the relay node sets it for its local cabs.</summary>
+    public bool AnnounceAfterBoot { get => _responder.AnnounceAfterBoot; set => _responder.AnnounceAfterBoot = value; }
 
     /// <summary>[2026-11-24, GAPS G4] The cab's link went quiet (host idle drop): the cab-left notice for the other cabs
     /// (send it to them, not to this cab), and the terminal leaves the list. Null when peer sync is off or the cab

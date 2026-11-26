@@ -33,6 +33,10 @@ public sealed class RelayOptions
     public bool LocalFallback { get; init; } = true;
     /// <summary>Answer clock-sync (kind 4) here: it carries timestamps, so it must not wait for the internet.</summary>
     public bool LocalClock { get; init; } = true;
+    /// <summary>[2026-11-25 22:10 PT] With peer sync on, the built-in LM tells the local cabs about each other only after
+    /// each one finished registering (ULG 22), see LmBootResponder.AnnounceAfterBoot. False = the official LM's mesh during
+    /// boot, which black-screened cabs 2-4 live (16:43, 21:53, 22:06 PT).</summary>
+    public bool PeerSyncAfterBoot { get; init; } = true;
     /// <summary>Save the replays cabs send after each match (ULG 24/25/26) into this game folder's 29/replay_store,
     /// like the real LM does in its own folder. Answered here even while relaying (a hub can't write this PC's files).
     /// Null/blank = off: the offers go unanswered as before and the cab keeps going.</summary>
@@ -591,7 +595,10 @@ public sealed class RelayNode : IAsyncDisposable
 
     private LmApplication NewLocalApp() => new(_o.LanIp, 48000,
         // Null settings would otherwise turn the mesh on just because a tracking hub is attached (test convention).
-        bootSettings: _o.LmSettings ?? new LmBootSettings { PeerSync = false }, terminals: _localTerminals);
+        bootSettings: _o.LmSettings ?? new LmBootSettings { PeerSync = false }, terminals: _localTerminals)
+    {
+        AnnounceAfterBoot = _o.PeerSyncAfterBoot && LmBootSettings.PeerSyncFor(_o.LmSettings),
+    };
 
     /// <summary>[2026-11-24] The local cabs' terminal list for the built-in LM (peer sync; null = off).</summary>
     private readonly LmTerminalHub _localTerminals;
@@ -648,6 +655,7 @@ public sealed class RelayNode : IAsyncDisposable
         foreach (var other in _cabs.Values)
         {
             if (ReferenceEquals(other, from) || !other.Link.IsEstablished || !other.Up) continue;
+            if (o.BootedOnly && !other.Local.Booted) continue; // [2026-11-25 22:10 PT] deferred peer sync: not to a cab mid-boot
             if (!all && _tunnel is not null && !other.Refused) continue;
             Interlocked.Increment(ref _localRelays);
             var peer = other.Link.Peer;
