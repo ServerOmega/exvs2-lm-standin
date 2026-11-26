@@ -268,7 +268,15 @@ public class LmPeerSyncTests
         Assert.Equal(list[40..], reply.Payload[40..]);
 
         Assert.Equal(40, Assert.Single(a.OnClock(Probe(A))).Payload.Length); // self: the 40 B answer as before
-        Assert.Equal(128, Assert.Single(a.OnClock(Probe(a.LmId))).Payload.Length);
+        // The LM itself: the official LM's own list, 120 B with 10 entries (pass-through 2026-11-24, all 14 answers).
+        var lm = Assert.Single(a.OnClock(Probe(a.LmId))).Payload;
+        Assert.Equal(120, lm.Length);
+        Assert.Equal(10u, U(lm, 32));
+        Assert.Equal(2, lm[0] & 0xFF);
+        Assert.Equal(a.LmId, U(lm, 20));
+        Assert.Equal(Probe(a.LmId)[16..24], lm[24..32]);
+        Assert.Equal(U(lm, 4), U(lm, 36));
+        Assert.DoesNotContain(Enumerable.Range(0, 10), k => U(lm, 40 + 8 * k) == 0x12);
     }
 
     [Fact]
@@ -320,9 +328,9 @@ public class LmPeerSyncTests
         Assert.Equal(B, U(reg[1].Payload, 12));
         Assert.Equal(new[] { A, B }, Table9Ids(reg.Single(o => Id(o.Payload) == 9).Payload));
 
-        // The probes it sends next: itself 40 B, the LM 128 B, cab A = A's own list with the probe's echo.
+        // The probes it sends next: itself 40 B, the LM 120 B, cab A = A's own list with the probe's echo.
         Assert.Equal(40, Assert.Single(b.Handle(4, Probe(B), out _, out _)).Payload.Length);
-        Assert.Equal(128, Assert.Single(b.Handle(4, Probe(b.LmId), out _, out _)).Payload.Length);
+        Assert.Equal(120, Assert.Single(b.Handle(4, Probe(b.LmId), out _, out _)).Payload.Length);
         var forA = Assert.Single(b.Handle(4, Probe(A), out _, out _));
         Assert.False(forA.ToOthers);
         Assert.Equal(128, forA.Payload.Length);

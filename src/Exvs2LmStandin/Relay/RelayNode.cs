@@ -544,7 +544,9 @@ public sealed class RelayNode : IAsyncDisposable
                 }
                 if (m.Kind == 4 && _o.LocalClock)
                 {
-                    foreach (var o in cab.Local.Handle(m.Kind, m.Payload, out _, out _))
+                    var clockOuts = cab.Local.Handle(m.Kind, m.Payload, out _, out _);
+                    NoteMesh(cab, m.Kind, m.Payload, clockOuts);
+                    foreach (var o in clockOuts)
                     {
                         // Clock is answered here for every local cab (hub up or not), so its relays go to all of them.
                         if (o.ToOthers) { RelayToLocalCabs(cab, o, all: true); continue; }
@@ -601,6 +603,7 @@ public sealed class RelayNode : IAsyncDisposable
         Interlocked.Increment(ref LocalAnswers);
         var outs = cab.Local.Handle(kind, payload, out _, out var ulgId);
         if (kind == 2) NoteLocal(cab, payload, ulgId, outs);
+        else if (kind == 0) NoteMesh(cab, kind, payload, outs);
         foreach (var o in outs)
         {
             if (o.ToOthers) { RelayToLocalCabs(cab, o); continue; }
@@ -611,6 +614,15 @@ public sealed class RelayNode : IAsyncDisposable
     }
 
     private static string CabTag(RelayCab cab) => "port " + cab.Link.Peer.Port;
+
+    /// <summary>[2026-11-25] Journal a cab's session-control / clock message and the built-in LM's answers (call under _lock).</summary>
+    private void NoteMesh(RelayCab cab, byte kind, byte[] payload, IReadOnlyList<LmOutbound> outs)
+    {
+        if (_journal is null) return;
+        var tag = CabTag(cab); var seat = SeatFor(cab.Link.Peer);
+        _journal.FromCab(tag, seat, kind, payload, outs.Count == 0 && kind == 4 && payload.Length == 24 ? "unanswered" : null);
+        foreach (var o in outs) _journal.ToCab(tag, seat, o.Kind, o.Payload, o.ToOthers);
+    }
 
     /// <summary>Journal one locally answered cab message and its answers; warn once per cab and id when there was none
     /// (call under _lock).</summary>

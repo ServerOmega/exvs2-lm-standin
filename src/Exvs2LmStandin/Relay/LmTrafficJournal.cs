@@ -57,6 +57,7 @@ public sealed class LmTrafficJournal : IDisposable
     /// <summary>A message from a cab. Returns false when it was trimmed as keepalive noise.</summary>
     public bool FromCab(string cab, int? seat, byte kind, byte[] payload, string? note = null)
     {
+        if (kind is 0 or 4) return Mesh(cab, seat, "cab>lm", kind, payload, note);
         if (kind != 2 || !TryUlg(payload, out var id, out var flag)) return false;
         if (id is 31 or 26) return false;
         int? state = null;
@@ -78,6 +79,7 @@ public sealed class LmTrafficJournal : IDisposable
     /// <summary>A message the built-in LM sends (to the cab, or to the other cabs when <paramref name="toOthers"/>).</summary>
     public bool ToCab(string cab, int? seat, byte kind, byte[] payload, bool toOthers = false)
     {
+        if (kind is 0 or 4) return Mesh(cab, seat, toOthers ? "lm>others" : "lm>cab", kind, payload, null);
         if (kind != 2 || !TryUlg(payload, out var id, out var flag)) return false;
         if (id == 26) return false;
         if (id is 4 or 31 && !toOthers) { lock (_gate) if (_quietReply.Contains(cab)) return false; }
@@ -86,7 +88,32 @@ public sealed class LmTrafficJournal : IDisposable
         return true;
     }
 
-    private void Write(string cab, int? seat, string dir, int id, int flag, int len, string? note, int? state)
+    /// <summary>[2026-11-25] Session control (kind 0) and clock sync (kind 4) lines, so a boot can be compared with the
+    /// official LM's sequence (peer list, probes, lists). Shapes only: type/flag, length, the terminal id named.</summary>
+    private bool Mesh(string cab, int? seat, string dir, byte kind, byte[] p, string? note)
+    {
+        if (p.Length < 8) return false;
+        static uint U(byte[] b, int o) => b.Length >= o + 4 ? System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(o)) : 0;
+        string rpc; uint term;
+        if (kind == 0)
+        {
+            var type = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(4));
+            var flag = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(6));
+            if (type == 0 && flag == 1) return false; // the cab's ack of each peer-list entry
+            rpc = type == 0 && p.Length >= 28 ? $"ctl 0/{flag} sub {U(p, 16):x}" : $"ctl {type}/{flag}";
+            term = type == 0 ? U(p, 24) : U(p, 28);
+        }
+        else
+        {
+            rpc = p.Length == 24 ? "clock probe" : p.Length == 40 ? "clock 40 (self)" : $"clock list {p.Length}";
+            term = p.Length == 24 ? U(p, 12) : U(p, 20);
+        }
+        Write(cab, seat, dir, -1, -1, p.Length, note, null, rpc, term, kind);
+        return true;
+    }
+
+    private void Write(string cab, int? seat, string dir, int id, int flag, int len, string? note, int? state,
+        string? rpc = null, uint term = 0, byte kind = 2)
     {
         var t = _now();
         var sb = new StringBuilder(160);
@@ -99,10 +126,22 @@ public sealed class LmTrafficJournal : IDisposable
                 if (seat is int s) j.WriteNumber("seat", s); else j.WriteNull("seat");
                 j.WriteString("cab", cab);
                 j.WriteString("dir", dir);
-                j.WriteNumber("id", id);
-                j.WriteNumber("flag", flag);
-                j.WriteNumber("len", len);
-                j.WriteString("rpc", NameOf(id) + (flag == 1 && id >= 8 ? " (response)" : ""));
+                if (rpc is not null)
+                {
+                    j.WriteNumber("id", -1); // not a ULG message (kind 0 control / kind 4 clock); readers keyed on id skip it
+                    j.WriteNumber("flag", -1);
+                    j.WriteNumber("kind", kind);
+                    j.WriteNumber("len", len);
+                    j.WriteString("rpc", rpc);
+                    j.WriteString("term", term.ToString("x8"));
+                }
+                else
+                {
+                    j.WriteNumber("id", id);
+                    j.WriteNumber("flag", flag);
+                    j.WriteNumber("len", len);
+                    j.WriteString("rpc", NameOf(id) + (flag == 1 && id >= 8 ? " (response)" : ""));
+                }
                 if (state is int st) j.WriteNumber("state", st);
                 if (note is not null) j.WriteString("note", note);
                 j.WriteEndObject();

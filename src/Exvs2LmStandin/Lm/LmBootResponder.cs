@@ -493,6 +493,19 @@ public sealed class LmBootResponder
         }
         if (target == LmId)
         {
+            if (mesh)
+            {
+                // [2026-11-25 16:25 PT] Official LM, every probe for the LM in the pass-through run: 120 B, 10 entries
+                // (no index 0x12), +0 LM clock | 2, +8 uptime, +36 = +4. The 128 B / 11-entry template below (11/17,
+                // one cab) was the only byte-level difference left in a 4-cab boot replay with peerSync on.
+                var m = Hex(LmTemplates.ClockListReplyLm120);
+                BinaryPrimitives.WriteUInt64LittleEndian(m, (ClockMicros << 8) | 0x02);
+                BinaryPrimitives.WriteUInt64LittleEndian(m.AsSpan(8), UptimeMicros << 8);
+                U32(m, 20, LmId);
+                echo.CopyTo(m.AsSpan(24));
+                m.AsSpan(4, 4).CopyTo(m.AsSpan(36));
+                return new[] { new LmOutbound(4, m, "clock-reply 120 (lm)") };
+            }
             var r = Hex(LmTemplates.ClockListReply128);
             BinaryPrimitives.WriteUInt64LittleEndian(r.AsSpan(8), (UptimeMicros << 8) | 0x80);
             U32(r, 20, LmId);

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **peerSync on: the LM answers a probe for itself as the official LM does, and the traffic journal shows the mesh
+  (2026-11-25, 16:25 PT).** First live run with peerSync on since 1f1b7a6/3e8fac1: cab 1 registered, cabs 2-4 got the
+  multi-cab 9r, sent no ULG 22, sent ULG 10 again 5.0 s later, registered, then black screen (the 09:45/13:15
+  pattern). Replaying the official 4-cab boot (pass-through 2026-11-24) into the stand-in with peerSync on matches every
+  peer list, id 3, 9r slot, peer probe answer and list relay; the one byte-level difference left was the answer to a
+  probe for the LM: 128 B / 11 entries (11/17 one-cab template, with index 0x12) where the official LM always sends
+  120 B / 10 entries, +0 clock | 2, +36 = +4. With peerSync on the stand-in now sends that 120 B list. The traffic
+  journal also lists session control (kind 0, peer list) and clock (kind 4, probes and lists) with `id: -1`, so the
+  next boot shows exactly which probe a cab is waiting on. Not yet run on a cab.
+
 - **In-store team list: peerSync on is the official behaviour; the extra id 3 is mesh-off only (2026-11-25, 16:17 PT).**
   Build 1537 (cd19f1e) still showed cab 1 listing 2-4, cab 2 listing 3-4, cab 3 listing 4 and cab 4 nobody: the
   newcomers did get id 3 for every earlier cab, but `bootSettings` was null so peerSync (and the whole mesh) was off.
