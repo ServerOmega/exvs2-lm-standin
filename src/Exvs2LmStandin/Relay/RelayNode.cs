@@ -678,7 +678,7 @@ public sealed class RelayNode : IAsyncDisposable
         var lost = cab.Local.LinkLost(); // the local list, when the built-in LM had it
         var id = cab.Local.CabId != 0 ? cab.Local.CabId : cab.TerminalId;
         if (cab.ExitSaid || id == 0) return;
-        var o = lost ?? new LmOutbound(0, LmBootResponder.LeaveNotice(id), "control-relay type=0 (cab left: link lost)", ToOthers: true);
+        var o = lost ?? new LmOutbound(0, LmBootResponder.LeaveNotice(id, withContext: true), "control-relay type=0 (cab left: link lost)", ToOthers: true);
         RelayToLocalCabs(cab, o, all: true);
         if (_tunnel is not null && cab.Up && !cab.Refused)
         {
