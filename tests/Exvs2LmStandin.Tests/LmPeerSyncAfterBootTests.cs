@@ -127,4 +127,34 @@ public class LmPeerSyncAfterBootTests
         r.OnControl(Ctl(13, A));
         Assert.Contains(r.OnUlg(Terminal9(A, 0)), o => o.ToOthers && Id(o.Payload) == 3);
     }
+
+    // [2026-11-28] A cab still booting (Proton/Gamescope boots slowly) must hear nothing about the other cabs: the card entry,
+    // prepare and state spreads of a booted cab are relayed to booted cabs only, like the peer list and ULG 3.
+    static byte[] Card11(uint cab) => Ulg(11, 80, cab, p => System.Text.Encoding.ASCII.GetBytes("0123456789ABCDEF0123456789ABCDEF").CopyTo(p, 28));
+    static byte[] Prepare12(uint cab) => Ulg(12, 160, cab, p => { });
+
+    [Fact]
+    public void A_booted_cabs_spreads_and_leave_notices_go_to_booted_cabs_only()
+    {
+        var hub = new LmTerminalHub();
+        var a = Cab(hub); BootUntilVersion(a, A, 0); Version22(a, A);
+        var spreads = new List<LmOutbound>();
+        spreads.AddRange(a.OnUlg(Card11(A)));
+        spreads.AddRange(a.OnUlg(Prepare12(A)));
+        spreads.AddRange(a.OnUlg(Ulg(8, 56, A, p => p[28] = 2)));
+        var relays = spreads.Where(o => o.ToOthers).ToList();
+        Assert.Equal(3, relays.Count);
+        Assert.All(relays, o => Assert.True(o.BootedOnly));
+        Assert.Equal(new ushort[] { 5, 6, 4 }, relays.Select(o => Id(o.Payload)).ToArray());
+    }
+
+    [Fact]
+    public void With_the_deferral_off_the_spreads_still_reach_every_cab()
+    {
+        var hub = new LmTerminalHub();
+        var r = new LmBootResponder(LmIp) { Terminals = hub, PeerSync = true };
+        r.OnControl(Ctl(13, A)); r.OnUlg(Terminal9(A, 0));
+        Assert.All(r.OnUlg(Card11(A)).Where(o => o.ToOthers), o => Assert.False(o.BootedOnly));
+        Assert.All(r.OnUlg(Prepare12(A)).Where(o => o.ToOthers), o => Assert.False(o.BootedOnly));
+    }
 }

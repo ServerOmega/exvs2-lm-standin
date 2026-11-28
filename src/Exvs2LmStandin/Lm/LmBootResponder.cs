@@ -383,7 +383,7 @@ public sealed class LmBootResponder
                 {
                     new LmOutbound(2, r, $"ulg-reply id=4 (state {state}->{r[28]})"),
                     new LmOutbound(2, ack, "ulg-reply id=31 flag=1"),
-                    new LmOutbound(2, (byte[])r.Clone(), $"ulg-relay id=4 (state {r[28]})", ToOthers: true),
+                    new LmOutbound(2, (byte[])r.Clone(), $"ulg-relay id=4 (state {r[28]})", ToOthers: true, BootedOnly: Deferring),
                 };
             }
             case 11:
@@ -399,7 +399,7 @@ public sealed class LmBootResponder
                 {
                     new LmOutbound(2, five, "ulg-reply id=5 (entry card)"),
                     new LmOutbound(2, r, "ulg-reply id=11 flag=1"),
-                    new LmOutbound(2, (byte[])five.Clone(), "ulg-relay id=5 (entry card)", ToOthers: true),
+                    new LmOutbound(2, (byte[])five.Clone(), "ulg-relay id=5 (entry card)", ToOthers: true, BootedOnly: Deferring),
                 };
             }
             case 12:
@@ -415,7 +415,7 @@ public sealed class LmBootResponder
                 {
                     new LmOutbound(2, r, "ulg-reply id=6 (entry prepare echo)"),
                     new LmOutbound(2, Return31(p), "ulg-reply id=31 flag=1"),
-                    new LmOutbound(2, (byte[])r.Clone(), "ulg-relay id=6 (spread prepare)", ToOthers: true),
+                    new LmOutbound(2, (byte[])r.Clone(), "ulg-relay id=6 (spread prepare)", ToOthers: true, BootedOnly: Deferring),
                 };
             }
             case 27:
