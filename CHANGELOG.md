@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **One LM per cab (`RelayOptions.AnnounceToAllowedCabsOnly`, default off).** With `AllowedCabs` set, the periodic LM
+  announce goes straight to those cabs on the same ports instead of to the broadcast address, so several stand-in LMs on
+  one PC or LAN can each serve one cab without a cab ever hearing a second LM (error 21-11). Discovery replies were
+  already direct. Also `RelayOptions.Serial` (null = the blank serial as before). Tested with four LMs on one host:
+  discovery, connect, boot, ULG 22, card insert, time-rental boot settings and four replays saved at once into one
+  shared replay folder.
 - **peerSync on: the LM answers a probe for itself as the official LM does, and the traffic journal shows the mesh
   (2026-11-25, 16:25 PT).** First live run with peerSync on since 1f1b7a6/3e8fac1: cab 1 registered, cabs 2-4 got the
   multi-cab 9r, sent no ULG 22, sent ULG 10 again 5.0 s later, registered, then black screen (the 09:45/13:15
