@@ -12,7 +12,9 @@ namespace Exvs2LmStandin.Tests;
 public class RentalNamesStateTests
 {
     const uint CabId = 0x99026441; // masked
-    static readonly LmBootResponder R = new(IPAddress.Parse("192.168.1.245"));
+    readonly LmBootResponder R = new(IPAddress.Parse("192.168.1.245"));
+
+    public RentalNamesStateTests() => LmParity.Register(R, CabId, 0);
 
     static byte[] State(byte state, byte b32 = 0, uint sub36 = 0)
     {
@@ -29,7 +31,7 @@ public class RentalNamesStateTests
 
     static uint U(byte[] b, int o) => BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(o));
 
-    static (byte[] Spread, IReadOnlyList<LmOutbound> All) Answer(byte[] req)
+    (byte[] Spread, IReadOnlyList<LmOutbound> All) Answer(byte[] req)
     {
         var all = R.OnUlg(req);
         var spread = all.First(o => !o.ToOthers && BinaryPrimitives.ReadUInt16LittleEndian(o.Payload.AsSpan(4)) == 4).Payload;
@@ -62,13 +64,21 @@ public class RentalNamesStateTests
         Assert.Contains(all, o => o.ToOthers && o.Payload.SequenceEqual(s));
     }
 
-    [Fact]
-    public void State_5_with_a_sub_value_carries_it_and_sets_one()
+    [Theory]
+    [InlineData(2u, 0u)]   // 11/27 06:41:42 PT: (0, 2, 0) -> 10 (0, 2, 0)
+    [InlineData(1u, 0u)]   // 11/25 23:00 PT:    (0, 1, 0) -> 10 (0, 1, 0)
+    [InlineData(2u, 1u)]   // 11/24 22:2x PT:    (0, 2, 1) -> 10 (0, 2, 1)
+    public void State_5_carries_its_three_values_as_the_official_lm(uint a1, uint a2)
     {
-        var (s, _) = Answer(State(5, sub36: 2));
+        // [2026-11-29, EXV-43] The official LM copies a0, a1, a2 as they came (the built-in LM used to send +40 = 1
+        // whenever a1 was set).
+        var req = State(5, sub36: a1);
+        BinaryPrimitives.WriteUInt32LittleEndian(req.AsSpan(40), a2);
+        var (s, _) = Answer(req);
         Assert.Equal(10, s[28]);
-        Assert.Equal(2u, U(s, 36));
-        Assert.Equal(1u, U(s, 40));
+        Assert.Equal(0u, U(s, 32));
+        Assert.Equal(a1, U(s, 36));
+        Assert.Equal(a2, U(s, 40));
     }
 
     [Fact]
@@ -76,9 +86,10 @@ public class RentalNamesStateTests
     {
         var two = Answer(State(2, b32: 1)).Spread;
         Assert.Equal(2, two[28]); Assert.Equal(1, two[32]);
-        Assert.Equal(3, Answer(State(11)).Spread[28]);
         var six = Answer(State(6)).Spread;
-        Assert.Equal(11, six[28]); Assert.Equal(R.LmId, U(six, 36));
+        Assert.Equal(11, six[28]); Assert.Equal(0u, U(six, 32)); Assert.Equal(R.LmId, U(six, 36));
+        Assert.Equal(3, Answer(State(11)).Spread[28]);                 // exit: the cab leaves the LM's list
+        LmParity.Register(R, CabId, 0);
         var ten = R.OnUlg(State(10));                                   // match start: ack only
         Assert.Equal(31, BinaryPrimitives.ReadUInt16LittleEndian(Assert.Single(ten).Payload.AsSpan(4)));
     }

@@ -473,8 +473,9 @@ public partial class MultiLmEndToEndTests
         Assert.Null(r.JoinedLm);
         Assert.Contains("no LM called 'nope'", r.LastJoinError);
         await using var cab = await Cab(r, net + "1", net + "11", 3);
+        var n = await RelayEndToEndTests.RegisterAsync(cab);
         await cab.SendAsync(2, State(2));
-        Assert.True((await cab.WaitFor(3)).Count >= 3, "status answered locally");
+        Assert.True((await cab.WaitFor(n + 2)).Count >= n + 2, "status answered locally");
         Assert.True(r.LocalAnswers >= 2);
         Assert.Equal(0, r.HubAnswers);
     }
@@ -522,11 +523,16 @@ public partial class MultiLmEndToEndTests
         await using var a = await Cab(ra, net + "2", net + "21", 3);
         await using var b = await Cab(rb, net + "3", net + "31", 5);
         Assert.True(await Until(() => rig.Hub.CabsOn("casual") == 2));
+        await RelayEndToEndTests.RegisterAsync(a, Ulg9(2, IPAddress.Parse(net + "21"))); await RelayEndToEndTests.RegisterAsync(b, Ulg9(4, IPAddress.Parse(net + "31")));
+        await Task.Delay(150);
+        var before = (await b.WaitFor(0, 0)).Count;
 
-        await a.SendAsync(2, State(6)); // card session: the relayed id 4 names the LM
-        var got = await b.WaitFor(2);
-        Assert.True(got.Count >= 2, rig.All());
-        var relayed = got[1].M;
+        var st = State(6);
+        BinaryPrimitives.WriteUInt32LittleEndian(st.AsSpan(24), BinaryPrimitives.ReadUInt32LittleEndian(Ulg9(2, IPAddress.Parse(net + "21")).AsSpan(24)));
+        await a.SendAsync(2, st); // card session: the relayed id 4 names the LM
+        var got = await b.WaitFor(before + 1);
+        Assert.True(got.Count >= before + 1, rig.All());
+        var relayed = got[before].M;
         Assert.Equal((4, 0), RelayEndToEndTests.Id(relayed));
         Assert.Equal(LmIdOf(net + "3"), BinaryPrimitives.ReadUInt32LittleEndian(relayed.Payload.AsSpan(36))); // b's own LM, not a's
 
@@ -563,8 +569,9 @@ public partial class MultiLmEndToEndTests
         Assert.Equal(1, rig.Hub.CabsOn("casual"));
         var list = await RelayNode.ListLmsAsync("127.0.0.1", rig.Hub.Port, "x", TokBytes, CancellationToken.None);
         Assert.Equal("home-a", list.Single(l => l.Id == "casual").Seats!.Single().Relay);
+        var n = await RelayEndToEndTests.RegisterAsync(a);
         await a.SendAsync(2, State(2));
-        Assert.True((await a.WaitFor(3)).Count >= 3, "existing cab still served by the hub");
+        Assert.True((await a.WaitFor(n + 2)).Count >= n + 2, "existing cab still served by the hub");
     }
 
     [Fact]
@@ -594,8 +601,9 @@ public partial class MultiLmEndToEndTests
         await second.ConnectAsync(expectAccept: false, timeoutMs: 600); // never accepted: seat 6 is taken
         Assert.True(rig.Logged("cab " + net + "12 refused: seat 6 is taken by cab " + net + "11"), rig.All());
         Assert.Equal(6, r.TakenSeats.Single().Seat);
+        var n = await RelayEndToEndTests.RegisterAsync(first);
         await first.SendAsync(2, State(2));
-        Assert.True((await first.WaitFor(3)).Count >= 3, "first cab still served");
+        Assert.True((await first.WaitFor(n + 2)).Count >= n + 2, "first cab still served");
         Assert.Equal(1, rig.Hub.CabsOn("main"));
     }
 
@@ -629,8 +637,9 @@ public partial class MultiLmEndToEndTests
         await using var rig = Start(Catalog());
         var r = await rig.Relay(net + "1", lm: "casual");
         await using var cab = await Cab(r, net + "1", net + "11", 3);
+        var n = await RelayEndToEndTests.RegisterAsync(cab);
         await cab.SendAsync(2, Card());
-        Assert.True((await cab.WaitFor(3)).Count >= 3, rig.All());
+        Assert.True((await cab.WaitFor(n + 2)).Count >= n + 2, rig.All());
         Assert.True(await Until(() => rig.Logged("cab 1 card inserted")), rig.All());
 
         await rig.RestartHub();

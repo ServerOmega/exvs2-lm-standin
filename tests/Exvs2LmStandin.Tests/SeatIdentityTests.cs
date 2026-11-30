@@ -88,6 +88,13 @@ public partial class MultiLmEndToEndTests
         BinaryPrimitives.WriteUInt32LittleEndian(p.AsSpan(28), index);
         return p;
     }
+    /// <summary>ULG 8 status from the cab registered by <see cref="Boot"/> (its own terminal id, like a real cab).</summary>
+    static byte[] StateFor(string cabIp, uint index, byte state)
+    {
+        var p = State(state);
+        BinaryPrimitives.WriteUInt32LittleEndian(p.AsSpan(24), CabIdFor(IPAddress.Parse(cabIp), index));
+        return p;
+    }
     static uint CabIdFor(IPAddress cab, uint index) => ((uint)cab.GetAddressBytes()[3] << 24) | 0x026400u | (0x41u + index);
 
     /// <summary>Test menu Exit &amp; Save: ULG 8 state 11 and ctl 3 (cab id at +24).</summary>
@@ -153,7 +160,7 @@ public partial class MultiLmEndToEndTests
         await Task.Delay(300);
         Assert.Equal(before, (await p2.WaitFor(0, 0)).Count);
         var had = (await v29.WaitFor(0, 0)).Count;
-        await v29.SendAsync(2, State(2));
+        await v29.SendAsync(2, StateFor(net + "69", 15, 2));
         Assert.True((await v29.WaitFor(had + 2)).Count >= had + 2, "first cab still served");
         // logged once, not once per packet
         lock (rig.Log) Assert.Single(rig.Log, l => l.Contains($"cab {net}73 refused"));
@@ -204,7 +211,7 @@ public partial class MultiLmEndToEndTests
         Assert.True(await Until(() => rig.Logged($"cab {net}69 refused: seat 16 is taken by cab {net}69")), rig.All());
         Assert.True(await Until(() => rig.Hub.CabsOn("main") == 1), rig.All());
         var had = (await first.WaitFor(0, 0)).Count;
-        await first.SendAsync(2, State(2));
+        await first.SendAsync(2, StateFor(net + "69", 15, 2));
         Assert.True((await first.WaitFor(had + 2)).Count >= had + 2, "first cab still served");
     }
 

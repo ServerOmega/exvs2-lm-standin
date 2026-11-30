@@ -85,6 +85,7 @@ public class LmBootResponderTests
     {
         var (e, unix) = Load();
         var r = NewResponder(unix);
+        r.OnUlg(Cab(e, 6).Bytes);           // [2026-11-29] the cab registers first (ULG 9), as in the capture
         var st = r.OnUlg(Cab(e, 15).Bytes); // id 8 state 2 -> id 4 + 31 (+ id 4 relayed to other cabs)
         Assert.Equal(3, st.Count);
         Assert.True(st[2].ToOthers);
@@ -144,7 +145,9 @@ public class LmBootResponderTests
         var req = Convert.FromHexString("500000000b000000000000000000000010526d00000000004f64024930313233343536373839414243444546303132333435363738394142434445460053000000000000f67f000030469fb6f67f0000");
         var realFive = Convert.FromHexString("5000000005000000000000003031323300606d00000000004f6402493031323334353637383941424344454630313233343536373839414243444546005300000100000000000000");
         var realEleven = Convert.FromHexString("200000000b000100000000000200000000000000000000003046" + "9fb6f67f0000");
-        var r = new LmBootResponder(IPAddress.Parse("192.168.1.245")).OnUlg(req);
+        var lm = new LmBootResponder(IPAddress.Parse("192.168.1.245"));
+        LmParity.Register(lm, 0x4902644f, 0);   // [2026-11-29] registered first, as every cab is
+        var r = lm.OnUlg(req);
         Assert.Equal(3, r.Count);
         Assert.Equal(realFive, r[0].Payload[..72]);
         Assert.Equal(80, r[0].Payload.Length);

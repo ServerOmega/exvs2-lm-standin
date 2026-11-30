@@ -28,7 +28,12 @@ public class LmGapsTests
     static ushort Id(byte[] b) => BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan(4));
     static ushort Flag(byte[] b) => BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan(6));
     static uint U(byte[] b, int o) => BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(o));
-    static LmBootResponder New() => new(IPAddress.Parse("192.168.1.245"));
+    static LmBootResponder New()
+    {
+        var r = new LmBootResponder(IPAddress.Parse("192.168.1.245"));
+        LmParity.Register(r, CabId, 0); // [2026-11-29] the official LM acts only on registered terminals
+        return r;
+    }
 
     [Theory]
     [InlineData(2)]

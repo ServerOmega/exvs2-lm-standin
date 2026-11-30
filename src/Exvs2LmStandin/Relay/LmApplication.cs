@@ -67,7 +67,7 @@ public sealed class LmApplication
         else if (kind == SessionFraming.MessageKind && payload.Length >= 8)
         {
             var id = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(payload.AsSpan(4));
-            if (id is 9 or 8 or 11 or 12) _responder.OnUlg(payload);
+            if (id is 9 or 8 or 11 or 12 or 13) _responder.OnUlg(payload);
         }
     }
     public byte? LastState { get; private set; }

@@ -39,6 +39,9 @@ public sealed class LmTerminalHub
     private readonly object _gate = new();
     private readonly List<Terminal> _list = new();
 
+    /// <summary>[2026-11-29, EXV-43] The official LM's store state for these cabs (records, teams, entry order).</summary>
+    public LmLocalGroup Local { get; } = new();
+
     public int Count { get { lock (_gate) return _list.Count; } }
 
     /// <summary>Snapshot in join order (copies; payload arrays are shared, never written).</summary>
@@ -61,7 +64,9 @@ public sealed class LmTerminalHub
     public void Join(object owner, uint id) { if (id == 0) return; lock (_gate) GetOrAdd(owner, id); }
 
     /// <summary>The cab rebooted (hello): its card entry is gone and it is joining again (no ULG 9 yet); its place is kept.</summary>
-    public void Rebooted(uint id) { lock (_gate) { if (_list.FirstOrDefault(t => t.Id == id) is { } t) { t.HasInfo = false; t.Card11 = null; t.Prepare12 = null; t.State = null; t.ClockList = null; t.Booted = false; } } }
+    /// [2026-11-29] Its LM record goes too: the official LM drops a terminal when its session ends, and a rebooting cab
+    /// registers again with ULG 9.
+    public void Rebooted(uint id) { lock (_gate) { if (_list.FirstOrDefault(t => t.Id == id) is { } t) { t.HasInfo = false; t.Card11 = null; t.Prepare12 = null; t.State = null; t.ClockList = null; t.Booted = false; } } Local.Unregister(id); }
 
     /// <summary>ULG 9 (the cab's own terminal info).</summary>
     public void SetInfo(object owner, uint id, uint index, uint ip, uint port)
@@ -87,8 +92,9 @@ public sealed class LmTerminalHub
             var i = _list.FindIndex(t => t.Id == id && (owner is null || ReferenceEquals(t.Owner, owner)));
             if (i < 0) return false;
             _list.RemoveAt(i);
-            return true;
         }
+        Local.Unregister(id); // [2026-11-29] its LM record and team place go with it
+        return true;
     }
 
     /// <summary>The id <paramref name="owner"/> joined with, or null.</summary>
