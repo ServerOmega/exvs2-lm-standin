@@ -66,6 +66,12 @@ public sealed class LmBootResponder
     /// 9r black-screened cabs 2-4 (13:15 PT).</summary>
     private LmTerminalHub? Mesh => PeerSync ? Terminals : null;
 
+    /// <summary>[2026-11-29, EXV-43] The official LM's store state (records, teams, entry order; see <see cref="LmLocalGroup"/>).
+    /// Shared by the cabs of one terminal list with peer sync on; with it off every cab has its own (each cab is told
+    /// it is the only terminal, and cabs of other stores can share a list, with the same ids and seats).</summary>
+    public LmLocalGroup Local => Mesh?.Local ?? _ownLocal;
+    private readonly LmLocalGroup _ownLocal = new();
+
     /// <summary>[2026-11-25 22:10 PT] Peer sync, announced only after boot. Live with the official-style mesh (16:43,
     /// 21:53, 22:06 PT) the first cab booted every time and each later cab, the ones told about other cabs during their
     /// boot, stalled after their own clock list (no ULG 22) and black-screened. With this on, every cab boots exactly as
@@ -126,6 +132,7 @@ public sealed class LmBootResponder
             {
                 if (R32(p, 28) != 0) CabId = R32(p, 28);
                 Mesh?.Rebooted(CabId);
+                if (Mesh is null && CabId != 0) _ownLocal.Unregister(CabId); // a new session: it registers again (ULG 9)
                 var r = Header(40, 2, 1);
                 U32(r, 20, 0x12); U32(r, 24, 1);
                 EchoTail(r, p);
@@ -191,6 +198,7 @@ public sealed class LmBootResponder
                         new LmOutbound(0, r, "control-reply type=3"),
                     };
                 }
+                _ownLocal.Unregister(CabId);
                 return new[] { new LmOutbound(0, req, "control-request type=0 (exit)"), new LmOutbound(0, r, "control-reply type=3") };
             }
             default:
@@ -219,6 +227,7 @@ public sealed class LmBootResponder
     /// null when peer sync is off or the cab never joined (or already left).</summary>
     public LmOutbound? LinkLost()
     {
+        if (Mesh is null && CabId != 0) _ownLocal.Unregister(CabId);
         if (Mesh is not { } hub || CabId == 0 || !hub.Leave(this, CabId)) return null;
         return new LmOutbound(0, LeaveNotice(CabId, withContext: true), "control-relay type=0 (cab left: link lost)", ToOthers: true);
     }
@@ -317,6 +326,19 @@ public sealed class LmBootResponder
                 // cabs already here (id 3). Live 2026-11-25 15:13 PT: earlier cabs listed later ones from the
                 // id 3 relay, but the later cabs never got id 3 for the earlier ones; 9r stayed the one-cab
                 // template because peerSync was off (bootSettings null after a data copy).
+                // [2026-11-29, EXV-43] The official LM's registration rules first (result 1 duplicate id or seat, 2 seat
+                // at or above the store's connection count, 3 locked). A refused cab gets only the 9r with the result:
+                // no ULG 3 to anyone, and it is not listed.
+                var reg = (byte[])p.Clone();
+                if (reg.Length >= 28) U32(reg, 24, cabId);
+                var result = Local.Register(this, reg, TotalConnections, SeatGroupOf);
+                if (result != 0)
+                {
+                    var refused = Header(TerminalTableSize, 9, 1);
+                    U32(refused, 12, (uint)result);
+                    EchoTail(refused, p);
+                    return new[] { new LmOutbound(2, refused, $"ulg-reply id=9 flag=1 (terminal table, refused: result {result})") };
+                }
                 Terminals?.SetInfo(this, cabId, index, ip, port);
                 var outs = new List<LmOutbound>
                 {
@@ -351,50 +373,38 @@ public sealed class LmBootResponder
             }
             case 8:
             {
+                // [2026-11-29, EXV-43] Status message (body: terminal, type, a0, a1, a2). Every type now goes through the
+                // official LM's own table (LmLocalGroup.SimpleMessage): it updates the store state and tells every terminal
+                // the LM's code for it, or nobody. Before, unknown types were echoed as the code, so "in game" (3) reached
+                // the other cabs as "this terminal left" (code 3) and they dropped the cab from their lists.
                 var state = p.Length > 28 ? p[28] : (byte)0;
                 Mesh?.SetState(CabId, state);
                 var ack = Return31(p);
-                if (state == 10) return new[] { new LmOutbound(2, ack, "ulg-reply id=31 flag=1 (state 10)") };
-                var r = Header(56, 4, 0);
-                U32(r, 16, 0x006D6A80);
-                p.AsSpan(24, 4).CopyTo(r.AsSpan(24));
-                r[29] = p.Length > 29 ? p[29] : (byte)0;
-                // Official LM through the pass-through (2026-11-24, 4 cabs, time rental; EXV-22): the cab's +32 is echoed
-                // (0/1 around entry and results), and the spread state is the LM's own code, not an echo:
-                // 2->2, 11->3, 6->11, 8 (in match)->6, 5 (after results)->10 with +36/+40 cleared. The built-in LM used
-                // to answer 8 with 11 and echo 5; with those, the cabs' names went blank on the next time-rental match.
-                if (p.Length > 32) r[32] = p[32];
-                switch (state)
-                {
-                    case 11: r[28] = 3; U32(r, 40, 0x1B7D9510); break;
-                    case 6: r[28] = 11; U32(r, 36, LmId); U32(r, 40, 0xFFFFFFFF); break;
-                    case 8: r[28] = 6; U32(r, 36, LmId); U32(r, 40, 0xFFFFFFFF); break;
-                    case 5:
-                    {
-                        r[28] = 10; r[32] = 0;
-                        var sub = p.Length > 40 ? R32(p, 36) : 0;
-                        U32(r, 36, sub); U32(r, 40, sub != 0 ? 1u : 0u);
-                        break;
-                    }
-                    default: r[28] = state; U32(r, 40, 0xFFFFFFFF); break;
-                }
-
+                var term = R32(p, 24) != 0 ? R32(p, 24) : CabId;
+                var spread = Local.SimpleMessage(term, R32(p, 28), R32(p, 32), R32(p, 36), R32(p, 40));
+                if (spread is null) return new[] { new LmOutbound(2, ack, $"ulg-reply id=31 flag=1 (state {state}: no spread)") };
+                var r = Spread4(spread);
                 return new[]
                 {
-                    new LmOutbound(2, r, $"ulg-reply id=4 (state {state}->{r[28]})"),
+                    new LmOutbound(2, r, $"ulg-reply id=4 (state {state}->{spread.Code})"),
                     new LmOutbound(2, ack, "ulg-reply id=31 flag=1"),
-                    new LmOutbound(2, (byte[])r.Clone(), $"ulg-relay id=4 (state {r[28]})", ToOthers: true, BootedOnly: Deferring),
+                    new LmOutbound(2, (byte[])r.Clone(), $"ulg-relay id=4 (state {spread.Code})", ToOthers: true, BootedOnly: Deferring),
                 };
             }
             case 11:
             {
                 // Card insert. Real LM (all captures): id 5 = the request echoed (+12 first 4 chip-id chars,
                 // +16 0x6d6000, +64 = 1) and an id 11 flag-1 reply (32 B, +12 = 2). Id 5 is also relayed to the other cabs.
+                // [2026-11-29, EXV-43] Official rules: +12 = 1 (refused, no id 5 to anyone) for an unknown terminal or a
+                // chip id that any terminal already holds (the same card on two cabs, or inserted twice).
+                var term = R32(p, 24) != 0 ? R32(p, 24) : CabId;
+                var result = Local.EntryCard(term, p);
+                var r = Header(32, 11, 1);
+                U32(r, 12, (uint)result);
+                EchoTail(r, p);
+                if (result != 2) return new[] { new LmOutbound(2, r, $"ulg-reply id=11 flag=1 (refused: result {result})") };
                 var five = EntryCard5(p);
                 Mesh?.SetCard(CabId, p);
-                var r = Header(32, 11, 1);
-                U32(r, 12, 2);
-                EchoTail(r, p);
                 return new[]
                 {
                     new LmOutbound(2, five, "ulg-reply id=5 (entry card)"),
@@ -404,6 +414,10 @@ public sealed class LmBootResponder
             }
             case 12:
             {
+                // [2026-11-29, EXV-43] Official LM: accepted only while the seat has not prepared yet (entry state 0);
+                // a repeat (continue, rematch) is ignored: no id 6 to anyone, so no cab redoes its name.
+                if (!Local.EntryPrepare(WithTerminal(p)))
+                    return new[] { new LmOutbound(2, Return31(p), "ulg-reply id=31 flag=1 (prepare ignored: already prepared or unknown)") };
                 Mesh?.SetPrepare(CabId, p);
                 var r = (byte[])p.Clone();
                 U16(r, 4, 6);
@@ -418,6 +432,33 @@ public sealed class LmBootResponder
                     new LmOutbound(2, (byte[])r.Clone(), "ulg-relay id=6 (spread prepare)", ToOthers: true, BootedOnly: Deferring),
                 };
             }
+            case 13:
+            {
+                // [2026-11-29, EXV-43] LGDecideTeam (in-store Team Up; capture 2026-11-27 06:37 PT, 4 of 4 answered like
+                // this): body terminal, seat group, partner seat (-1 = anyone), auto-partner byte. The return (32 B) has
+                // +12 = 2 and +16 = 1 when the seat opened a team, 0 when it joined one; every terminal gets id 4 code 8
+                // (team number, seat group, wanted partner). A seat already in a team gets the return only.
+                var term = R32(p, 24) != 0 ? R32(p, 24) : CabId;
+                var auto = p.Length > 36 ? p[36] : (byte)0;
+                var (_, teamFlag, spread) = Local.DecideTeam(term, R32(p, 28), p.Length >= 36 ? R32(p, 32) : uint.MaxValue, auto, SeatGroupSizes);
+                var r = Header(32, 13, 1);
+                U32(r, 12, 2);
+                r[16] = teamFlag;
+                EchoTail(r, p);
+                if (spread is null) return new[] { new LmOutbound(2, r, "ulg-reply id=13 flag=1 (decide team: no change)") };
+                var four = Spread4(spread);
+                return new[]
+                {
+                    new LmOutbound(2, four, $"ulg-reply id=4 (team {spread.A0})"),
+                    new LmOutbound(2, r, $"ulg-reply id=13 flag=1 (decide team, flag {teamFlag})"),
+                    new LmOutbound(2, (byte[])four.Clone(), $"ulg-relay id=4 (team {spread.A0})", ToOthers: true, BootedOnly: Deferring),
+                };
+            }
+            case 14:
+                // [2026-11-29, EXV-43] LGEntryMatching (in-store room entry). The official LM always returns an empty
+                // response; the room it would build (id 4 code 9, then ULG 7 start in game) is not modelled yet (no
+                // capture). The return at least ends the cab's call.
+                return new[] { new LmOutbound(2, Return31(p), "ulg-reply id=31 flag=1 (entry matching: no room engine)") };
             case 27:
             case 29:
                 // LGLiveRecvCheck / LGLiveAddInfo (one cab per match, at loading). The official LM returns a 31 for each
@@ -461,60 +502,104 @@ public sealed class LmBootResponder
         return r;
     }
 
-    public const int Table9Slot0 = 16, Table9SlotSize = 204, Table9Slots = 4;
+    /// <summary>[2026-11-29] The 9r terminal table: 16 slots of 204 B (the LM's records) from +16, the slot count at
+    /// +3280, then up to 16 local teams of 24 B from +3284 (team number, seat group, two members, member count, auto
+    /// partner, open, searching, in room) and the team count at +3668.</summary>
+    public const int Table9Slot0 = 16, Table9SlotSize = LmLocalGroup.RecordSize, Table9Slots = LmLocalGroup.MaxRecords;
+    public const int TerminalTableSize = 3688, Table9Count = 3280, Table9Team0 = 3284, Table9TeamSize = 24, Table9TeamCount = 3668;
 
-    public byte[] TerminalTable9(byte[] request, uint cabId, uint index, uint ip, uint port)
+    /// <summary>The store's seat settings as this LM sends them (10r settingFile[0]: the template with the operator's
+    /// lmSettings): total connections, last seat group, and seats per group.</summary>
+    private byte[] Settings10 => _settings10 ??= BuildSettings10();
+    private byte[]? _settings10;
+    private byte[] BuildSettings10() { var r = Hex(LmTemplates.BootInfoReply10); BootSettings?.ApplyTo10(r); return r; }
+    private int TotalConnections => (int)R32(Settings10, LmBootSettings.Record0In10 + LmBootSettings.OffTotalConnectionNum);
+    private IReadOnlyList<int> SeatGroupSizes => Enumerable.Range(0, 3)
+        .Select(g => (int)R32(Settings10, LmBootSettings.Record0In10 + LmBootSettings.OffGroups + LmBootSettings.GroupSize * g)).ToList();
+
+    /// <summary>The seat group a seat index falls in, as the official LM assigns it at ULG 9: groups 0..last in order,
+    /// each taking as many seats as its connection count (groups with less than 1 take none); -1 when none.</summary>
+    private uint SeatGroupOf(int index)
     {
-        if (Mesh is { } hub && hub.Snapshot() is { Count: > 0 } all)
+        var last = (int)R32(Settings10, LmBootSettings.Record0In10 + 4);
+        var sizes = SeatGroupSizes;
+        var from = 0;
+        for (var g = 0; g <= last && g < sizes.Count; g++)
         {
-            // Deferred peer sync: a booting cab's table lists only itself (as the first cab's always did).
-            var terms = Deferring ? all.Where(t => t.Id == cabId).ToList() : all;
-            if (terms.Count > 0) return LiveTable9(request, terms);
+            if (sizes[g] < 1) continue;
+            if (index >= from && index <= from + sizes[g] - 1) return (uint)g;
+            from += sizes[g];
         }
-        var r = Hex(LmTemplates.TerminalTableReply9);
-        BootSettings?.ApplyTo9(r);
-        U32(r, 16, cabId); U32(r, 20, index); U32(r, 28, ip); U32(r, 44, port);
-        U32(r, 220, UnixNow);
-        foreach (var off in new[] { 780, 924, 1704, 2336 }) Serial.CopyTo(r, off);
-        EchoTail(r, request);
+        return uint.MaxValue;
+    }
+
+    /// <summary>The request with its terminal word (+24) set to this cab when the cab left it 0.</summary>
+    private byte[] WithTerminal(byte[] p)
+    {
+        if (p.Length < 28 || R32(p, 24) != 0 || CabId == 0) return p;
+        var c = (byte[])p.Clone(); U32(c, 24, CabId); return c;
+    }
+
+    /// <summary>[2026-11-29] ULG 4 (LGSpreadInfo, 56 B): +16 the cabs' handler, +24 terminal, +28 code, +32/+36/+40 the
+    /// values. Words the official LM leaves unset carry what the built-in LM sent before (0; the LM id at +36 for codes 6
+    /// and 11; 0x1b7d9510 at +40 for code 3, else ffffffff), the cabs ignore them.</summary>
+    private byte[] Spread4(LmLocalGroup.Spread sp)
+    {
+        var r = Header(56, 4, 0);
+        U32(r, 16, 0x006D6A80);
+        U32(r, 24, sp.Terminal);
+        U32(r, 28, sp.Code);
+        U32(r, 32, sp.A0 ?? 0);
+        U32(r, 36, sp.A1 ?? (sp.Code is 6 or 11 ? LmId : 0));
+        U32(r, 40, sp.A2 ?? (sp.Code == 3 ? 0x1B7D9510u : 0xFFFFFFFFu));
         return r;
     }
 
+    public byte[] TerminalTable9(byte[] request, uint cabId, uint index, uint ip, uint port)
+    {
+        if (Mesh is not null && Local.Records() is { Count: > 0 } all)
+        {
+            // Deferred peer sync: a booting cab's table lists only itself (as the first cab's always did).
+            var recs = Deferring ? all.Where(r => R32(r, LmLocalGroup.OffId) == cabId).ToList() : all.ToList();
+            if (recs.Count > 0) return LiveTable9(request, recs, Deferring ? Array.Empty<LmLocalGroup.Team>() : Local.Teams());
+        }
+        var t = Hex(LmTemplates.TerminalTableReply9);
+        BootSettings?.ApplyTo9(t);
+        U32(t, 16, cabId); U32(t, 20, index); U32(t, 28, ip); U32(t, 44, port);
+        U32(t, 220, UnixNow);
+        foreach (var off in new[] { 780, 924, 1704, 2336 }) Serial.CopyTo(t, off);
+        EchoTail(t, request);
+        return t;
+    }
+
     /// <summary>
-    /// [2026-11-24, GAPS G2] 9r from the store's terminal list, as the official LM builds it (all 14 9r of the
-    /// pass-through match, apart from the IP the LM sees the cab at): slot k (204 B from +16) = terminal k in join order, the rest of the slot zero except
-    /// +0 id, +4 index, +12 ip, +28 port, +52 0xffffffff, +60 0x00010000; and while the cab has a card entry
-    /// (ULG 12 seen): +32/+36/+44 1, +48 3, +56 2, +61 1, +62 0 in a match (state 8) else 1, +63..126 = ULG 12 [36, 100)
-    /// (name), +127..159 = ULG 11 [28, 61) (chip id string), +164..187 = ULG 12 [108, 132). Empty slots keep the
-    /// template bytes; the unix time at 220 only while one terminal is listed (slot 1 empty). Four slots fit
-    /// (832 on is another structure); a 5th cab and later are not listed (no capture with 5+ cabs).
+    /// [2026-11-24, GAPS G2; 2026-11-29 EXV-43] 9r from the store state, as the official LM builds it: slot k = the k-th
+    /// registered terminal's record, byte for byte (layout: <see cref="LmLocalGroup"/>), the slot count at +3280, the
+    /// local teams from +3284 and their count at +3668. Bytes the official LM does not write keep the template's (the
+    /// unix time in slot 1 while one terminal is listed, the serial in unused slots).
     /// </summary>
-    private byte[] LiveTable9(byte[] request, IReadOnlyList<LmTerminalHub.Terminal> terms)
+    private byte[] LiveTable9(byte[] request, IReadOnlyList<byte[]> recs, IReadOnlyList<LmLocalGroup.Team> teams)
     {
         var r = Hex(LmTemplates.TerminalTableReply9);
         BootSettings?.ApplyTo9(r); // lands in empty slots only; occupied slots are rewritten below
-        var n = Math.Min(terms.Count, Table9Slots);
-        for (var k = 0; k < n; k++)
+        var n = Math.Min(recs.Count, Table9Slots);
+        for (var k = 0; k < n; k++) recs[k].CopyTo(r, Table9Slot0 + Table9SlotSize * k);
+        U32(r, Table9Count, (uint)n);
+        var m = Math.Min(teams.Count, 16);
+        for (var j = 0; j < m; j++)
         {
-            var t = terms[k];
-            var b = Table9Slot0 + Table9SlotSize * k;
-            r.AsSpan(b, Table9SlotSize).Clear();
-            U32(r, b + 0, t.Id); U32(r, b + 4, t.Index); U32(r, b + 12, t.Ip); U32(r, b + 28, t.Port);
-            U32(r, b + 52, 0xFFFFFFFF);
-            U32(r, b + 60, 0x00010000);
-            if (t.Prepare12 is { } e)
-            {
-                U32(r, b + 32, 1); U32(r, b + 36, 1); U32(r, b + 44, 1); U32(r, b + 48, 3); U32(r, b + 56, 2);
-                r[b + 61] = 1;
-                r[b + 62] = t.State == 8 ? (byte)0 : (byte)1;
-                Copy(e, 36, r, b + 63, 64);
-                if (t.Card11 is { } c) Copy(c, 28, r, b + 127, 33);
-                Copy(e, 108, r, b + 164, 24);
-            }
+            var t = teams[j];
+            var b = Table9Team0 + Table9TeamSize * j;
+            r.AsSpan(b, Table9TeamSize).Clear();
+            U32(r, b, t.Number); U32(r, b + 4, t.Group);
+            for (var i = 0; i < Math.Min(2, t.Members.Count); i++) U32(r, b + 8 + 4 * i, t.Members[i]);
+            U32(r, b + 16, (uint)t.Members.Count);
+            r[b + 20] = t.AutoPartner; r[b + 21] = t.Open; r[b + 22] = t.Searching; r[b + 23] = t.InRoom;
         }
+        U32(r, Table9TeamCount, (uint)m);
         if (n == 1) U32(r, Table9Slot0 + Table9SlotSize, UnixNow);
         foreach (var off in new[] { 780, 924, 1704, 2336 })
-            if (off >= Table9Slot0 + Table9SlotSize * n) Serial.CopyTo(r, off);
+            if (off >= Table9Slot0 + Table9SlotSize * n && off + Serial.Length <= Table9Count) Serial.CopyTo(r, off);
         EchoTail(r, request);
         return r;
     }

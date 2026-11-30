@@ -382,6 +382,22 @@ public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper out
         }
     }
 
+    /// <summary>Sends the cab's ULG 9 (the fixture's unless given) and waits for the terminal table. Like the real LM,
+    /// the stand-in ignores status and card messages from a cab that never registered. Returns the message count after.</summary>
+    internal static async Task<int> RegisterAsync(SimCab c, byte[]? ulg9 = null)
+    {
+        var had = (await c.WaitFor(0, 0)).Count;
+        await c.SendAsync(2, ulg9 ?? Fixture().Single(e => e.Dir == "cab" && e.Seq == 6).Bytes);
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < 5000)
+        {
+            if ((await c.WaitFor(0, 0)).Skip(had).Any(g => Id(g.M) == (9, 1))) { await Task.Delay(150); return (await c.WaitFor(0, 0)).Count; }
+            await Task.Delay(10);
+        }
+        Assert.Fail("ULG 9 not answered");
+        return 0;
+    }
+
     internal static (int Id, int Flag) Id(CabMessage m) =>
         m.Payload.Length >= 8 ? (BinaryPrimitives.ReadUInt16LittleEndian(m.Payload.AsSpan(4)), BinaryPrimitives.ReadUInt16LittleEndian(m.Payload.AsSpan(6))) : (-1, -1);
 
@@ -504,9 +520,12 @@ public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper out
         await b.SendAsync(0, ev.Single(e => e.Dir == "cab" && e.Seq == 1).Bytes);
         await a.WaitFor(1); await b.WaitFor(1);
         Assert.Equal(2, hub.CabCount);
+        await RegisterAsync(a); await RegisterAsync(b, MultiLmEndToEndTests.Ulg9(1, IPAddress.Parse("10.9.9.2"))); // another terminal No.
+        await Task.Delay(150);
+        var before = (await b.WaitFor(0, 0)).Count;
         await a.SendAsync(2, ev.Single(e => e.Dir == "cab" && e.Seq == 15).Bytes); // a's state
-        var gotB = await b.WaitFor(2);
-        Assert.Equal((4, 0), Id(gotB[1].M));                                    // relayed to b by the hub
+        var gotB = await b.WaitFor(before + 1);
+        Assert.Equal((4, 0), Id(gotB[before].M));                               // relayed to b by the hub
     }
 
     private static RelayNode LocalOnly(List<string> log) => new(new RelayOptions
@@ -529,7 +548,11 @@ public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper out
         await a.ConnectAsync(); await b.ConnectAsync();
         await a.SendAsync(0, ev.Single(e => e.Dir == "cab" && e.Seq == 1).Bytes);
         await b.SendAsync(0, ev.Single(e => e.Dir == "cab" && e.Seq == 1).Bytes);
-        await a.WaitFor(1); var before = (await b.WaitFor(1)).Count;
+        await a.WaitFor(1); await b.WaitFor(1);
+        await RegisterAsync(a); await RegisterAsync(b, MultiLmEndToEndTests.Ulg9(1, IPAddress.Parse("10.9.9.2"))); // another terminal No.
+        await Task.Delay(150);
+        var before = (await b.WaitFor(0, 0)).Count;
+        var relaysBefore = relay.LocalRelays;                                         // each one's registration (id 3) went to the other
         Assert.False(relay.HubConnected);
 
         await a.SendAsync(2, ev.Single(e => e.Dir == "cab" && e.Seq == 15).Bytes); // a's state (id 8)
@@ -543,7 +566,7 @@ public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper out
         gotB = await b.WaitFor(before + 2);
         Assert.Equal((5, 0), Id(gotB[before + 1].M));
         Assert.DoesNotContain(gotB.Skip(before), g => Id(g.M) == (11, 1));          // a's own reply stays with a
-        Assert.Equal(2, relay.LocalRelays);
+        Assert.Equal(relaysBefore + 2, relay.LocalRelays);
     }
 
     [Fact]
@@ -557,11 +580,12 @@ public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper out
         await a.ConnectAsync();
         await a.SendAsync(0, ev.Single(e => e.Dir == "cab" && e.Seq == 1).Bytes);
         await a.WaitFor(1);
+        var n = await RegisterAsync(a);
         await a.SendAsync(2, ev.Single(e => e.Dir == "cab" && e.Seq == 15).Bytes);
-        var got = await a.WaitFor(3);
-        Assert.Equal(new[] { (4, 0), (31, 1) }, got.Skip(1).Take(2).Select(g => Id(g.M)));  // reply + ack, no echo of its own relay
+        var got = await a.WaitFor(n + 2);
+        Assert.Equal(new[] { (4, 0), (31, 1) }, got.Skip(n).Take(2).Select(g => Id(g.M)));  // reply + ack, no echo of its own relay
         await Task.Delay(200);
-        Assert.Equal(3, (await a.WaitFor(99, 50)).Count);
+        Assert.Equal(n + 2, (await a.WaitFor(99, 50)).Count);
         Assert.Equal(0, relay.LocalRelays);
     }
 
@@ -586,6 +610,7 @@ public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper out
                 await a.ConnectAsync();
                 await a.SendAsync(0, ev.Single(e => e.Dir == "cab" && e.Seq == 1).Bytes);
                 await a.WaitFor(1);
+                await RegisterAsync(a);
                 var state = ev.Single(e => e.Dir == "cab" && e.Seq == 15).Bytes;
                 await a.SendAsync(2, state);
                 await a.SendAsync(2, state);                                      // same state again: trimmed
@@ -593,12 +618,12 @@ public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper out
                 BinaryPrimitives.WriteUInt32LittleEndian(card, 80); BinaryPrimitives.WriteUInt16LittleEndian(card.AsSpan(4), 11);
                 "TESTCARD00000000000000000000000"u8.ToArray().CopyTo(card, 28);
                 await a.SendAsync(2, card);
-                var decide = new byte[48];
-                BinaryPrimitives.WriteUInt32LittleEndian(decide, 48); BinaryPrimitives.WriteUInt16LittleEndian(decide.AsSpan(4), 13);
-                await a.SendAsync(2, decide);
-                await a.SendAsync(2, decide);
+                var report = new byte[48];                                         // ULG 18: the stand-in has no answer for it
+                BinaryPrimitives.WriteUInt32LittleEndian(report, 48); BinaryPrimitives.WriteUInt16LittleEndian(report.AsSpan(4), 18);
+                await a.SendAsync(2, report);
+                await a.SendAsync(2, report);
                 var sw = Stopwatch.StartNew();
-                while (relay.JournalLines < 7 && sw.ElapsedMilliseconds < 5000) await Task.Delay(10);
+                while (relay.JournalLines < 10 && sw.ElapsedMilliseconds < 5000) await Task.Delay(10);
                 await Task.Delay(200);
             }
             var file = Directory.GetFiles(dir, "lm-traffic-*.jsonl").Single();
@@ -612,11 +637,11 @@ public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper out
             Assert.Contains("cab>lm 11/0", keys);
             Assert.Contains("lm>cab 5/0", keys);
             Assert.Contains("lm>cab 11/1", keys);
-            var decides = lines.Where(e => Key(e) == "cab>lm 13/0").ToList();
-            Assert.Equal(2, decides.Count);
-            Assert.All(decides, e => Assert.Equal("unanswered", e.GetProperty("note").GetString()));
-            Assert.Equal("LGDecideTeam", decides[0].GetProperty("rpc").GetString());
-            lock (log) Assert.Single(log, l => l.StartsWith("WARN") && l.Contains("ULG 13 LGDecideTeam"));
+            var reports = lines.Where(e => Key(e) == "cab>lm 18/0").ToList();
+            Assert.Equal(2, reports.Count);
+            Assert.All(reports, e => Assert.Equal("unanswered", e.GetProperty("note").GetString()));
+            Assert.StartsWith("LGReportBlackList", reports[0].GetProperty("rpc").GetString());
+            lock (log) Assert.Single(log, l => l.StartsWith("WARN") && l.Contains("ULG 18 LGReportBlackList"));
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }

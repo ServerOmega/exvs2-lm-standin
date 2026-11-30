@@ -188,6 +188,50 @@ From real-LM captures (unique seqs per cab session):
 - Stand-in test at 13:23 PT, 11/17: the cab sent id 8 with state 11 at hello+30 s. We answered with an all-zero id 4 (no cab id, state 0).
   The cab then dropped the link 24 s later without sending an `ff` record, and showed a disconnect error.
 
+## 2d. Official LM status table, store state and entry rules (EXV-43, 2026-11-29)
+
+Rebuilt from a read-only study of the official LM and checked against the 11/24, 11/25 and 11/27 pass-through
+captures. The table above (2c) is superseded; the code is `LmLocalGroup`.
+
+- Cab id 8 body: +24 terminal, +28 type, +32/+36/+40 three values. The LM spreads id 4 (to every terminal, the sender
+  included) only when the type's state change succeeds; otherwise only the id 31 ack goes back.
+
+  | Type | Meaning | Spread code (values) | State change |
+  |---|---|---|---|
+  | 0 | card out | 0 | card cleared (spreads even for an unknown terminal) |
+  | 1 | entry state | 1 (a0) | entry state = a0; a0 = 2 also clears anyone waiting for this seat |
+  | 2 | two status values | 2 (a0, a1) | both kept in the record |
+  | 3 | in game | 4 (4) | entry state 4 (before: echoed as 3, which the cabs read as "terminal left") |
+  | 4 | waiting | 4 (3) | entry state 3; nothing while the seat's team is in a room |
+  | 5 | leave seat / match | 10 (a0, a1, a2) raw | a1 != 0 leaves the team and resets the seat; a2 = 0 also clears name and card |
+  | 6 | leave team | 11 (a0) | leaves its team; a0 != 1 also clears the entry |
+  | 7 | close team a0 of group a1 | 5 (a0, a1) | only for a team of at most one member; members go to entry state 4 |
+  | 8 | battle flag | 6 (a0) | "not in battle" = a0 != 0 |
+  | 9 | reopen team a0 of group a1 | 7 (group * 100 + team, group) | |
+  | 10 | queue team for matching | none | members entry state 4 |
+  | 11 | exit | 3 | off the terminal list |
+  | 16 | | 13 (a0, a1, a2) | |
+  | 12-15, 17+ | | none | 15 stores the requested LM input delay |
+
+  A type that needs the terminal's record spreads nothing for a terminal that never registered (ULG 9).
+- Store state: one 204-byte record per registered terminal, in registration order; the live 9r carries the records
+  byte for byte (16 slots from +16, slot count at +3280), then the local teams (24 B each from +3284: number, seat group,
+  two members, member count, auto / open / searching / in-room bytes; count at +3668). Record layout: see `LmLocalGroup`.
+- ULG 9 entry target, 9r +12 result: 0 registered; 1 the id or the seat is already registered; 2 seat index at or above the
+  store's connection count (LM settings); 3 locked. A refused cab gets only the 9r with the result: no id 3 to anyone.
+  (Stand-in difference, on purpose: the same link re-sending ULG 9 for its own id replaces its record.)
+- ULG 11 card: 11r +12 = 1 for an unknown terminal or a chip already on any terminal (itself included); otherwise 2, the
+  chip is stored and id 5 spreads.
+- ULG 12 prepare: accepted only while the entry state is 0 (name, prepare data, entry state 1, next entry order); a
+  repeat is ignored (id 31 only, no id 6 spread).
+- ULG 13 decide team (body +28 seat group, +32 partner seat index or -1, +36 auto byte): return 32 B, +12 = 2, +16 = 1 when
+  the seat opened a team, 0 when it joined one; id 4 code 8 (team number, seat group, wanted partner) spreads. 11/27
+  capture: seat 1 asking for seat 4 opened team 0 (flag 1, wanted 3); seat 4 asking for seat 1 joined it (flag 0, wanted
+  -1); two seats asking for anyone opened teams 1 and 2 (flag 1).
+- Not modelled yet, the in-store room engine: ULG 14 entry matching (the LM returns an empty response; the room shows up
+  as id 4 code 9) and ULG 7 start in game. No capture has either. Needed: a pass-through capture of two teams that are
+  decided and then enter matching through to a started battle, with the official LM's id 4 code 9 / ULG 7 traffic.
+
 ## 3. Real LM fresh boot (capture 2026-11-17 13:36 PT, real LM + cab 1)
 
 The accept record's tail is **1** for the LM. Tail 2 is what a p2p peer sends.

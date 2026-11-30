@@ -158,21 +158,33 @@ public class LmPeerSyncTests
     [Fact]
     public void Table9_lists_every_terminal_in_join_order_with_the_card_entry()
     {
+        // [2026-11-29, EXV-43] The slots are the LM's records: the values come from the cab's own messages (status 2,
+        // ULG 11, ULG 12, status 8) the way the official LM stores them, not fixed capture values.
         var hub = new LmTerminalHub();
         var a = Cab(hub); var b = Cab(hub);
         Boot(a, A, 0);
-        a.OnUlg(Card11(A)); a.OnUlg(Prepare12(A));
-        a.OnUlg(Ulg(8, 56, A, p => p[28] = 8));                      // in a match
+        a.OnUlg(Ulg(8, 56, A, p => { p[28] = 2; W(p, 32, 1); }));    // status 2 (1, 0): +36 = 1
+        a.OnUlg(Card11(A));
+        a.OnUlg(Ulg(12, 160, A, p =>
+        {
+            System.Text.Encoding.ASCII.GetBytes("FakePilot").CopyTo(p, 36);
+            W(p, 32, 1); W(p, 100, 1); W(p, 104, 2);
+            W(p, 108, 1); W(p, 112, 0x12345678); W(p, 116, 2); W(p, 120, 0x10); W(p, 124, 1); W(p, 128, 2);
+        }));
+        a.OnUlg(Ulg(8, 56, A, p => p[28] = 8));                      // in a match (a0 = 0)
         b.OnControl(Ctl(2, B)); b.OnControl(Ctl(13, B));
         var t = b.OnUlg(Terminal9(B, 1)).Single(o => Id(o.Payload) == 9).Payload;
 
         Assert.Equal(3688, t.Length);
+        Assert.Equal(0u, U(t, 12));                                     // result 0
+        Assert.Equal(2u, U(t, 3280));                                   // two slots
+        Assert.Equal(0u, U(t, 3668));                                   // no teams
         // slot 0 = A with its card
         Assert.Equal(A, U(t, 16)); Assert.Equal(0u, U(t, 20)); Assert.Equal(0x0A01A8C0u, U(t, 28)); Assert.Equal(48000u, U(t, 44));
-        foreach (var (off, v) in new[] { (32, 1u), (36, 1u), (44, 1u), (48, 3u), (52, 0xFFFFFFFFu), (56, 2u) }) Assert.Equal(v, U(t, 16 + off));
-        Assert.Equal(new byte[] { 0, 1, 0 }, t[(16 + 60)..(16 + 63)]); // +61 card, +62 0 in a match
-        Assert.Equal("FakePilot", System.Text.Encoding.ASCII.GetString(t, 16 + 63, 9));
-        Assert.Equal("0123456789ABCDEF0123456789ABCDEF", System.Text.Encoding.ASCII.GetString(t, 16 + 127, 32));
+        foreach (var (off, v) in new[] { (8, 0u), (32, 1u), (36, 1u), (40, 0u), (44, 1u), (48, 0u), (52, 0xFFFFFFFFu), (56, 2u), (164, 1u) }) Assert.Equal(v, U(t, 16 + off));
+        Assert.Equal(new byte[] { 0, 1, 0 }, t[(16 + 60)..(16 + 63)]); // +61 prepare flag, +62 0 in a match
+        Assert.Equal("FakePilot\0", System.Text.Encoding.ASCII.GetString(t, 16 + 63, 10));
+        Assert.Equal("0123456789ABCDEF0123456789ABCDEF\0", System.Text.Encoding.ASCII.GetString(t, 16 + 127, 33));
         Assert.Equal(0x12345678u, U(t, 16 + 168)); Assert.Equal(0x10u, U(t, 16 + 176)); Assert.Equal(2u, U(t, 16 + 184));
         // slot 1 = B, no card
         var s1 = 16 + 204;
@@ -181,7 +193,7 @@ public class LmPeerSyncTests
         Assert.Equal(0u, U(t, s1 + 32));
         Assert.NotEqual((uint)Now.ToUnixTimeSeconds(), U(t, 220));     // unix time only while one terminal is listed
         Assert.Equal(Tail, t[^8..]);
-        // empty slots 2-3 keep the template bytes
+        // empty slots keep the template bytes
         var tpl = LmBootSettings.TemplateTerminalTable9();
         Assert.Equal(tpl[(16 + 204 * 2)..(16 + 204 * 3)], t[(16 + 204 * 2)..(16 + 204 * 3)]);
     }
@@ -210,17 +222,23 @@ public class LmPeerSyncTests
     }
 
     [Fact]
-    public void Reboot_clears_the_card_entry_but_keeps_the_place()
+    public void Reboot_drops_the_record_until_the_cab_registers_again()
     {
+        // [2026-11-29, EXV-43] The official LM drops a terminal's record when its session ends; the cab registers again
+        // with ULG 9. The join list (ctl 13 order) keeps its place.
         var hub = new LmTerminalHub();
         var a = Cab(hub); var b = Cab(hub);
         Boot(a, A, 0); a.OnUlg(Card11(A)); a.OnUlg(Prepare12(A));
         Boot(b, B, 1);
         a.OnControl(Ctl(2, A));
         var t = b.OnUlg(Terminal9(B, 1)).Single(o => Id(o.Payload) == 9).Payload;
-        Assert.Equal(A, U(t, 16));
-        Assert.Equal(0u, U(t, 16 + 32));
+        Assert.Equal(B, U(t, 16));
+        Assert.Equal(1u, U(t, 3280));
         Assert.Equal(new[] { A, B }, hub.Ids());
+        a.OnUlg(Terminal9(A, 0));
+        t = b.OnUlg(Terminal9(B, 1)).Single(o => Id(o.Payload) == 9).Payload;
+        Assert.Equal(new[] { A, B }, new[] { U(t, 16), U(t, 16 + 204) });
+        Assert.Equal(0u, U(t, 16 + 32));                              // no prepare after the reboot
     }
 
     // ---------- G5 clock mesh (lanMatching) ----------

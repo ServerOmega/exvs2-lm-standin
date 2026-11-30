@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **The built-in LM follows the official LM's status table, store state and entry rules (EXV-43, 2026-11-29).** Every
+  status type (ULG 8) now spreads the official code with the official values. "In game" no longer reaches the other cabs
+  as "terminal left", waiting is code 4 (3), close / reopen team and type 16 use their own codes, leave (5) passes its
+  values raw, and queue-for-matching tells nobody. The LM keeps the official per-seat record (entry state, entry order,
+  wanted partner, battle flag, name, card, prepare data) and the local teams, and the live 9r carries them with the slot
+  and team counts. Registration refuses a duplicate id or seat, a seat beyond the store's connections and a locked LM; a
+  card already on a cab is refused; a repeat prepare is ignored and not announced again; status and card messages from a
+  terminal that never registered are ignored, as the official LM does. ULG 13 (decide team) is answered as in the 11/27
+  capture; ULG 14 gets the official empty return (the room engine is not modelled yet, see PROTOCOL 2d). With peer sync
+  off every cab keeps its own state, so nothing changes between homes sharing an LM. Not yet run on a cab.
+
 - **One LM per cab (`RelayOptions.AnnounceToAllowedCabsOnly`, default off).** With `AllowedCabs` set, the periodic LM
   announce goes straight to those cabs on the same ports instead of to the broadcast address, so several stand-in LMs on
   one PC or LAN can each serve one cab without a cab ever hearing a second LM (error 21-11). Discovery replies were
