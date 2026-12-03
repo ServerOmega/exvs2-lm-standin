@@ -58,7 +58,7 @@ static class RelayCli
               --lan-matching on|off  EXPERIMENTAL, reserved for in-store (LAN) matching; no effect yet (the clock
                                      mesh comes with --lm-peer-sync). Default off. Overrides the settings file
               --lm-live-monitor on|off  answer a cab's live-monitor check (ULG 27) with the id 28 broadcast like the
-                                     official LM. Default off. Overrides the settings file
+                                     official LM. Default on. Overrides the settings file
               --remote-clock         send clock sync to the hub too (default: answered here)
               --allow-seat-change    let the web UI (through the hub) change this cab's terminal number;
                                      off by default. Only the terminal number, only while the cab is closed,

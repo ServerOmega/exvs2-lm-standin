@@ -144,7 +144,7 @@ public static class CommandLine
           --lm-peer-sync on|off    store terminal sync like the official LM: peer list to every cab, live
                                    terminal table, cab-left notice, clock mesh (default off; "lmSettings.peerSync"). Off sends the one-cab replies
           --lan-matching on|off    EXPERIMENTAL, reserved for in-store (LAN) matching; no effect yet, the clock mesh comes with peer sync (default off; "lmSettings.lanMatching").
-          --lm-live-monitor on|off Answer the cab's live-monitor check (ULG 27) with the id 28 broadcast like the official LM (default off; "lmSettings.liveMonitor").
+          --lm-live-monitor on|off Answer the cab's live-monitor check (ULG 27) with the id 28 broadcast like the official LM (default on; "lmSettings.liveMonitor").
                                    Use with --lm-battle-mode 1-6
         Advanced: --tick-ms N, --no-respond, --session-request-on-hello, --periodic-control
         Command-line options override standin.json.

@@ -38,7 +38,7 @@ public sealed class LmBootSettings
     public bool? LanMatching { get; set; }
 
     /// <summary>[2026-12-02] Answer a cab's live-monitor check (ULG 27) with the id 28 broadcast like the official LM.
-    /// Null/false = off (default): the stand-in never sent it and cabs play without it.</summary>
+    /// Null/true = on (default since 2026-12-02); false = off, which is how the stand-in behaved before.</summary>
     public bool? LiveMonitor { get; set; }
 
     [JsonIgnore] public bool PeerSyncOn => PeerSync == true;
@@ -47,7 +47,7 @@ public sealed class LmBootSettings
     /// <summary>Peer sync mesh for an optional settings object (null settings = default off).</summary>
     public static bool PeerSyncFor(LmBootSettings? s) => s?.PeerSync == true;
     public static bool LanMatchingFor(LmBootSettings? s) => s?.LanMatchingOn ?? false;
-    public static bool LiveMonitorFor(LmBootSettings? s) => s?.LiveMonitor == true;
+    public static bool LiveMonitorFor(LmBootSettings? s) => s?.LiveMonitor != false;
 
     // ---------- wire layout (docs/PROTOCOL.md §5) ----------
     /// <summary>settingFile[0] starts here in 10r; records are 156 B (settingFile[n] at 28 + 156n).</summary>
@@ -185,7 +185,7 @@ public sealed class LmBootSettings
         foreach (var r in Raw ?? new()) yield return $"raw offset {r.Offset} = {r.Value} (UNVERIFIED)";
         yield return $"peerSync {(PeerSyncOn ? "on" : "off")}{(PeerSync is null ? "" : " (set)")}";
         yield return $"lanMatching {(LanMatchingOn ? "on (EXPERIMENTAL)" : "off")}{(LanMatching is null ? "" : " (set)")}{(LanMatching == true && !PeerSyncOn ? " (needs peerSync)" : "")}";
-        yield return $"liveMonitor {(LiveMonitor == true ? "on" : "off")}{(LiveMonitor is null ? "" : " (set)")}";
+        yield return $"liveMonitor {(LiveMonitor == false ? "off" : "on")}{(LiveMonitor is null ? "" : " (set)")}";
     }
 
     /// <summary>One line for the console/log: "template (unchanged)" or the changed fields.</summary>
