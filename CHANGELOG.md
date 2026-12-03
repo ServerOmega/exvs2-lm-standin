@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Team Up and live-monitor parity with the official LM (EXV-43, 2026-12-02 captures).** (1) Same-tick ULG 13
+  requests are decided in seat order: the official LM answered seats 2 and 3, who named each other 11 ms apart (seat 3
+  first), in one tick and made the lower seat the team opener. The relay node now holds a ULG 13 for 30 ms (from the
+  first request of a burst) and decides the burst lowest seat first; with peer sync off, no shared store, or a host that
+  cannot send late replies (the plain console host) it is decided on arrival as before. (2) Cosmetic: id 4 code 6 has 0
+  at +36 (was the LM id), and codes 0, 1, 2 and 6 send one fixed nonzero word at +40 per process, like the official LM's
+  stack leftovers. (3) `lmSettings.liveMonitor` (default off, `--lm-live-monitor on|off`, settings page L): a ULG 27 also
+  gets the 128 B id 28 broadcast to every cab, in the captured shape. Off by default because no cab has been tested
+  against it. Not yet run on a cab.
+
 - **The built-in LM follows the official LM's status table, store state and entry rules (EXV-43, 2026-11-29).** Every
   status type (ULG 8) now spreads the official code with the official values. "In game" no longer reaches the other cabs
   as "terminal left", waiting is code 4 (3), close / reopen team and type 16 use their own codes, leave (5) passes its

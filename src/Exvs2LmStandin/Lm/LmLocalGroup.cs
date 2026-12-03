@@ -330,6 +330,54 @@ public sealed class LmLocalGroup
         }
     }
 
+    // ---------- same-tick ULG 13: seat order ----------
+
+    /// <summary>
+    /// [2026-12-02, EXV-43] How long the first ULG 13 of a burst waits for the others (ms) before the batch is decided in
+    /// seat order. The official LM decides on its own tick and, for requests it reads in one tick, takes the lower seat
+    /// first: in the 12-02 capture seats 2 and 3 named each other 11 ms apart (seat 3 first on the wire) and the official
+    /// LM still made seat 2 the team opener; it answered both in the same instant, 22 and 33 ms after their requests.
+    /// Single requests were answered 17-24 ms after theirs, so the tick is about 33 ms or a bit more; 30 ms covers the
+    /// 11 ms case with room and delays a team decision by at most 30 ms. 0 = decide on arrival
+    /// (arrival order, the behaviour before this). Only used when the host gave the responder a
+    /// <see cref="LmBootResponder.DeferredSink"/> to deliver the late replies.
+    /// </summary>
+    public const int DefaultDecideWindowMs = 30;
+    public int DecideWindowMs { get; set; } = DefaultDecideWindowMs;
+
+    /// <summary>Runs <c>action</c> after the given milliseconds (tests replace it to step time by hand).</summary>
+    public Action<int, Action> Schedule { get; set; } = (ms, action) => _ = Task.Run(async () => { await Task.Delay(ms).ConfigureAwait(false); action(); });
+
+    private readonly object _batchGate = new();
+    private readonly List<(long Seq, uint Term, Action Run)> _batch = new();
+    private long _batchSeq;
+
+    /// <summary>
+    /// Queues one cab's ULG 13 work. The first request of a burst starts the window; when it ends every queued request
+    /// runs in seat order (lowest seat index first, arrival order within a seat) through <see cref="FlushDecides"/>.
+    /// Returns false (nothing queued) when the window is 0: the caller decides now.
+    /// </summary>
+    public bool DeferDecide(uint term, Action run)
+    {
+        if (DecideWindowMs <= 0) return false;
+        bool first;
+        lock (_batchGate) { first = _batch.Count == 0; _batch.Add((_batchSeq++, term, run)); }
+        if (first) Schedule(DecideWindowMs, FlushDecides);
+        return true;
+    }
+
+    /// <summary>Decides every queued ULG 13 now, in seat order (the end of the window; public for tests).</summary>
+    public void FlushDecides()
+    {
+        List<(long Seq, uint Term, Action Run)> due;
+        lock (_batchGate) { due = _batch.ToList(); _batch.Clear(); }
+        uint SeatOf(uint term) { lock (_gate) return Rec(term) is { } r ? R(r, OffIndex) : uint.MaxValue; }
+        foreach (var d in due.OrderBy(x => SeatOf(x.Term)).ThenBy(x => x.Seq))
+        {
+            try { d.Run(); } catch { /* a failed send for one cab must not stop the others */ }
+        }
+    }
+
     /// <summary>
     /// ULG 13 (decide team; body: terminal, seat group of the team, partner seat index or -1, auto-partner byte).
     /// Returns the flag of the 13 return (1 = this seat opened a team, 0 = it joined one or was refused) and what the LM

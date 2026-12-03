@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net;
 using System.Text.Json;
 using Exvs2LmStandin.Lm;
@@ -89,7 +90,10 @@ public class LmBootResponderTests
         var st = r.OnUlg(Cab(e, 15).Bytes); // id 8 state 2 -> id 4 + 31 (+ id 4 relayed to other cabs)
         Assert.Equal(3, st.Count);
         Assert.True(st[2].ToOthers);
-        Assert.Equal(Lm(e, 14).Bytes[16..48], st[0].Payload[16..48]);
+        Assert.Equal(Lm(e, 14).Bytes[16..40], st[0].Payload[16..40]);
+        // +40 was ffffffff in the 11/17 capture; the 12-02 captures show a nonzero per-process stack word there (cosmetic)
+        Assert.Equal(LmBootResponder.ProcessWord, BinaryPrimitives.ReadUInt32LittleEndian(st[0].Payload.AsSpan(40)));
+        Assert.Equal(Lm(e, 14).Bytes[44..48], st[0].Payload[44..48]);
         Assert.Equal(Lm(e, 15).Bytes[..24], st[1].Payload[..24]);
         var ep = r.OnUlg(Cab(e, 17).Bytes); // id 12 -> id 6 echo
         Assert.Equal(Lm(e, 16).Bytes[..152], ep[0].Payload[..152]);
