@@ -259,11 +259,15 @@ public class LmTeamUpParityTests
     }
 
     [Fact]
-    public void Live_monitor_is_off_by_default_the_27_gets_only_its_31()
+    public void Live_monitor_is_on_by_default_and_off_gives_only_the_31()
     {
-        var lm = new LmBootResponder(LmIp);
-        LmParity.Register(lm, Seat1, 0);
-        var outs = lm.OnUlg(Live27(Seat1, 2, 0x47, 0xBB83));
+        Assert.True(new LmBootResponder(LmIp).LiveMonitor);
+        var on = new LmBootResponder(LmIp);
+        LmParity.Register(on, Seat1, 0);
+        Assert.Contains(on.OnUlg(Live27(Seat1, 2, 0x47, 0xBB83)), o => Id(o.Payload) == 28);
+        var off = new LmBootResponder(LmIp) { LiveMonitor = false };
+        LmParity.Register(off, Seat1, 0);
+        var outs = off.OnUlg(Live27(Seat1, 2, 0x47, 0xBB83));
         Assert.Equal(new ushort[] { 31 }, outs.Select(o => Id(o.Payload)));
         Assert.Equal(1u, U(outs[0].Payload, 12));
     }
@@ -271,7 +275,7 @@ public class LmTeamUpParityTests
     [Fact]
     public void Live_monitor_on_broadcasts_the_128_byte_id28_to_every_cab_before_the_31()
     {
-        var lm = new LmBootResponder(LmIp) { LiveMonitor = true };
+        var lm = new LmBootResponder(LmIp);
         LmParity.Register(lm, Seat3, 2);
         var outs = lm.OnUlg(Live27(Seat3, 2, 0x47, 0xBB83));
         Assert.Equal(new ushort[] { 28, 28, 31 }, outs.Select(o => Id(o.Payload)));
@@ -299,7 +303,7 @@ public class LmTeamUpParityTests
     [Fact]
     public void Live_monitor_29_gets_only_its_31_and_a_short_27_is_safe()
     {
-        var lm = new LmBootResponder(LmIp) { LiveMonitor = true };
+        var lm = new LmBootResponder(LmIp);
         LmParity.Register(lm, Seat1, 0);
         var o29 = lm.OnUlg(LmParity.Ulg(29, 1104, Seat1));
         Assert.Equal(new ushort[] { 31 }, o29.Select(o => Id(o.Payload)));
@@ -309,21 +313,43 @@ public class LmTeamUpParityTests
     }
 
     [Fact]
-    public void Live_monitor_setting_round_trips_and_is_listed()
+    public void Live_monitor_setting_defaults_on_and_false_turns_it_off()
     {
-        var s = new LmBootSettings { LiveMonitor = true };
-        Assert.False(s.IsEmpty);
-        Assert.True(s.Clone().LiveMonitor);
-        Assert.True(LmBootSettings.LiveMonitorFor(s));
-        Assert.False(LmBootSettings.LiveMonitorFor(null));
-        Assert.False(LmBootSettings.LiveMonitorFor(new LmBootSettings()));
-        Assert.Contains("liveMonitor on (set)", s.Describe());
-        Assert.Contains("liveMonitor=on", s.Summary());
-        var json = System.Text.Json.JsonSerializer.Serialize(s, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
-        Assert.Contains("\"liveMonitor\":true", json);
-        var app = new LmApplication(LmIp, bootSettings: s, terminals: new LmTerminalHub());
-        LmParity.Register((LmBootResponder)typeof(LmApplication).GetField("_responder", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(app)!, Seat1, 0);
-        var outs = app.Handle(2, Live27(Seat1, 0, 0x45, 0xBB81), out _, out _);
-        Assert.Contains(outs, o => Id(o.Payload) == 28);
+        Assert.True(LmBootSettings.LiveMonitorFor(null));
+        Assert.True(LmBootSettings.LiveMonitorFor(new LmBootSettings()));
+        Assert.True(LmBootSettings.LiveMonitorFor(new LmBootSettings { LiveMonitor = true }));
+        var off = new LmBootSettings { LiveMonitor = false };
+        Assert.False(LmBootSettings.LiveMonitorFor(off));
+        Assert.False(off.IsEmpty);                                    // an explicit off is kept, not tidied away
+        Assert.False(off.Clone().LiveMonitor ?? true);
+        Assert.Contains("liveMonitor off (set)", off.Describe());
+        Assert.Contains("liveMonitor on", new LmBootSettings().Describe());
+        Assert.Contains("liveMonitor=off", off.Summary());
+        var json = System.Text.Json.JsonSerializer.Serialize(off, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
+        Assert.Contains("\"liveMonitor\":false", json);
+
+        static IReadOnlyList<LmOutbound> Run(LmBootSettings? s)
+        {
+            var app = new LmApplication(LmIp, bootSettings: s, terminals: new LmTerminalHub());
+            LmParity.Register((LmBootResponder)typeof(LmApplication).GetField("_responder", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(app)!, Seat1, 0);
+            return app.Handle(2, Live27(Seat1, 0, 0x45, 0xBB81), out _, out _);
+        }
+        Assert.Contains(Run(null), o => Id(o.Payload) == 28);          // no settings at all: on
+        Assert.Contains(Run(new LmBootSettings { TotalConnectionNum = 4 }), o => Id(o.Payload) == 28);
+        Assert.DoesNotContain(Run(off), o => Id(o.Payload) == 28);
+    }
+
+    [Fact]
+    public void Live_monitor_catalog_row_and_command_line()
+    {
+        var row = Exvs2LmStandin.Config.SettingsCatalog.Everything.Single(r => r.Label == "LM: live monitor");
+        var cfg = new Exvs2LmStandin.Config.StandinConfig();
+        Assert.Equal("on", row.Get(cfg));
+        row.Set(cfg, "off");
+        Assert.Equal("off", row.Get(cfg));
+        Assert.False(LmBootSettings.LiveMonitorFor(cfg.LmSettings));
+        row.Set(cfg, "on");
+        Assert.Equal("on", row.Get(cfg));
+        Assert.Null(cfg.LmSettings);                                  // back to the default: nothing stored
     }
 }

@@ -243,8 +243,8 @@ captures. The table above (2c) is superseded; the code is `LmLocalGroup`.
   that one is not reproduced.
   Layout of the 28 (dwords): +16 0x6d5a00, +24 1, +28 = the 27's +28, +32 = 0x0a, LM last octet, 0, cab last octet,
   +48 = the 27's +48 (port), +52 2, then two entries for the LM (+60 and +88: 0x0a, LM last octet, 0, 2; +76 / +104 the
-  LM session port; +80 2, +108 0), +116 0x7fffffff; +12 and +120/+124 are stack leftovers. Behind
-  `lmSettings.liveMonitor` (default off): the cabs have never been tested against it and play fine without it.
+  LM session port; +80 2, +108 0), +116 0x7fffffff; +12 and +120/+124 are stack leftovers. Sent by
+  default since 2026-12-02 (`lmSettings.liveMonitor`, false = off, the old behaviour); no cab has been run against it yet.
 - Id 4 words the official LM leaves unset (12-02 captures): code 6 has 0 at +36 (not the LM id), and codes 0, 1, 2 and 6
   carry a nonzero +40 word that is the same in every message of one LM process (different between processes). The
   stand-in sends one random nonzero word per process. Cosmetic: the cabs do not read it.

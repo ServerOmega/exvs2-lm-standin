@@ -287,8 +287,9 @@ Two more keys inside `lmSettings` (they send no settings bytes; restart to chang
                          // the clock mesh (below) that answers those probes like the official LM. Untested on cabs.
   "lanMatching": false,  // EXPERIMENTAL, default off, no effect yet: reserved for in-store (LAN) matching. Its clock
                          // mesh moved into peerSync. Room formation is not built (never captured)
-  "liveMonitor": false   // default off. on = answer a cab's live-monitor check (ULG 27) with the id 28 broadcast to
-                         // every cab, like the official LM. Not tested on real cabs; they play without it.
+  "liveMonitor": true    // default on (since 2026-12-02). Answers a cab's live-monitor check (ULG 27) with the id 28
+                         // broadcast to every cab, like the official LM. false = the old behaviour (the return only).
+                         // Not run on real cabs yet.
 }
 ```
 

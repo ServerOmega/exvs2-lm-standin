@@ -19,7 +19,7 @@ public sealed record LmOutbound(byte Kind, byte[] Payload, string Why, int Delay
 /// cab ULG 22               -> 22r (88 B), then ~4.6 s later push ULG 15 (456 B)
 /// cab ULG 8 (state)        -> 4 + 31 (state 10: 31 only; 2->2, 11->3, 6->11, 8->6, 5->10, others echoed)
 /// cab ULG 12               -> 6 (echo, also spread to every other cab) + 31
-/// cab ULG 27 / 29 (live)   -> 31 (+12 = 1 for 27, 0 for 29); with LiveMonitor on, 27 also gets the id 28 to every cab (2026-12-02)
+/// cab ULG 27 / 29 (live)   -> 31 (+12 = 1 for 27, 0 for 29); 27 also gets the id 28 to every cab unless LiveMonitor is off (default on, 2026-12-02)
 /// Every 31 return ends with the request's last 8 bytes (the cab matches the return to its call by them).
 /// </code>
 /// With <see cref="Terminals"/> and <see cref="PeerSync"/> on (lmSettings.peerSync, default off; GAPS-20261124 G1/G2/G4), as the official LM
@@ -298,9 +298,9 @@ public sealed class LmBootResponder
     public bool TakeDeferred() { var d = _deferred; _deferred = false; return d; }
 
     /// <summary>[2026-12-02] LGLiveRecvCheck reply (id 28 to every cab, 128 B) like the official LM: see <see cref="LiveCheck28"/>.
-    /// Off by default: the stand-in never sent it and cabs play without it; the official one carries addresses the cabs
-    /// have not been tested against.</summary>
-    public bool LiveMonitor { get; set; }
+    /// On by default (2026-12-02 decision; set false for the old behaviour, a 31 only): the official LM sends it and the
+    /// stand-in is meant to match it, but no cab has been run against it yet.</summary>
+    public bool LiveMonitor { get; set; } = true;
 
     public IReadOnlyList<LmOutbound> OnUlg(byte[] p, bool allowDefer = true)
     {
@@ -475,7 +475,7 @@ public sealed class LmBootResponder
             case 29:
                 // LGLiveRecvCheck / LGLiveAddInfo (one cab per match, at loading). The official LM returns a 31 for each
                 // (+12 = 1 for 27, 0 for 29) and broadcasts id 28 to every cab; the built-in LM left both unanswered.
-                // [2026-12-02] With LiveMonitor on, the 27 also gets the id 28 (to this cab and every other cab, before the
+                // [2026-12-02] With LiveMonitor on (default), the 27 also gets the id 28 (to this cab and every other cab, before the
                 // 31, as in the 12-02 capture). The official LM sends a second 28 after the 29 to some cabs only; which
                 // ones differs between matches in the capture, so that one is not reproduced.
                 {

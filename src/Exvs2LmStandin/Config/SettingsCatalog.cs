@@ -159,10 +159,10 @@ public static class SettingsCatalog
             Get = c => OnOff(c.LmSettings?.LanMatching == true),
             Set = (c, v) => Bool(v, b => { c.LmSettings ??= new(); c.LmSettings.LanMatching = b ? true : null; TidyLm(c); }),
             FileValue = c => c.LmSettings },
-        new() { Key = "lmSettings", Label = "LM: live monitor", Page = SettingPage.Lm, Live = false, Choices = new[] { "off", "on" },
-            Help = "off (default). on = answer the cab's live-monitor check at match start with the id 28 broadcast to every cab, like the official LM. Not tested on real cabs yet. Restart.",
-            Get = c => OnOff(c.LmSettings?.LiveMonitor == true),
-            Set = (c, v) => Bool(v, b => { c.LmSettings ??= new(); c.LmSettings.LiveMonitor = b ? true : null; TidyLm(c); }),
+        new() { Key = "lmSettings", Label = "LM: live monitor", Page = SettingPage.Lm, Live = false, Choices = new[] { "on", "off" },
+            Help = "on (default) = answer the cab's live-monitor check at match start with the id 28 broadcast to every cab, like the official LM. off = the old behaviour (only the return). Not tested on real cabs yet. Restart.",
+            Get = c => OnOff(Exvs2LmStandin.Lm.LmBootSettings.LiveMonitorFor(c.LmSettings)),
+            Set = (c, v) => Bool(v, b => { c.LmSettings ??= new(); c.LmSettings.LiveMonitor = b ? null : false; TidyLm(c); }),
             FileValue = c => c.LmSettings },
     };
 
