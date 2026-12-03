@@ -19,7 +19,7 @@ public sealed record LmOutbound(byte Kind, byte[] Payload, string Why, int Delay
 /// cab ULG 22               -> 22r (88 B), then ~4.6 s later push ULG 15 (456 B)
 /// cab ULG 8 (state)        -> 4 + 31 (state 10: 31 only; 2->2, 11->3, 6->11, 8->6, 5->10, others echoed)
 /// cab ULG 12               -> 6 (echo, also spread to every other cab) + 31
-/// cab ULG 27 / 29 (live)   -> 31 (+12 = 1 for 27, 0 for 29); the 28 broadcast is not built yet (GAPS-20261124 G7)
+/// cab ULG 27 / 29 (live)   -> 31 (+12 = 1 for 27, 0 for 29); with LiveMonitor on, 27 also gets the id 28 to every cab (2026-12-02)
 /// Every 31 return ends with the request's last 8 bytes (the cab matches the return to its call by them).
 /// </code>
 /// With <see cref="Terminals"/> and <see cref="PeerSync"/> on (lmSettings.peerSync, default off; GAPS-20261124 G1/G2/G4), as the official LM
@@ -286,8 +286,25 @@ public sealed class LmBootResponder
     }
 
     // ---------- ULG (kind 2) ----------
-    public IReadOnlyList<LmOutbound> OnUlg(byte[] p)
+    /// <summary>
+    /// [2026-12-02] Where the late replies of a deferred ULG 13 go (the host sends them to this cab, and to the others for
+    /// the ToOthers ones). Null = every ULG 13 is decided on arrival, as before. With it set and the peer-sync mesh on,
+    /// ULG 13 is held for <see cref="LmLocalGroup.DecideWindowMs"/> and the burst is decided in seat order (the lower seat
+    /// opens the team, like the official LM); <see cref="OnUlg"/> then returns nothing and <see cref="TakeDeferred"/> is true.
+    /// </summary>
+    public Action<IReadOnlyList<LmOutbound>>? DeferredSink { get; set; }
+    private bool _deferred;
+    /// <summary>True once after an <see cref="OnUlg"/> that queued its answer for <see cref="DeferredSink"/> (not "unanswered").</summary>
+    public bool TakeDeferred() { var d = _deferred; _deferred = false; return d; }
+
+    /// <summary>[2026-12-02] LGLiveRecvCheck reply (id 28 to every cab, 128 B) like the official LM: see <see cref="LiveCheck28"/>.
+    /// Off by default: the stand-in never sent it and cabs play without it; the official one carries addresses the cabs
+    /// have not been tested against.</summary>
+    public bool LiveMonitor { get; set; }
+
+    public IReadOnlyList<LmOutbound> OnUlg(byte[] p, bool allowDefer = true)
     {
+        _deferred = false;
         if (p.Length < 8) return Array.Empty<LmOutbound>();
         var id = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(4));
         var flag = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(6));
@@ -438,21 +455,16 @@ public sealed class LmBootResponder
                 // this): body terminal, seat group, partner seat (-1 = anyone), auto-partner byte. The return (32 B) has
                 // +12 = 2 and +16 = 1 when the seat opened a team, 0 when it joined one; every terminal gets id 4 code 8
                 // (team number, seat group, wanted partner). A seat already in a team gets the return only.
+                // [2026-12-02] Same-tick requests are decided in seat order (see LmLocalGroup.DecideWindowMs): when the host
+                // can take late replies, hold this one for the window and answer through DeferredSink.
                 var term = R32(p, 24) != 0 ? R32(p, 24) : CabId;
-                var auto = p.Length > 36 ? p[36] : (byte)0;
-                var (_, teamFlag, spread) = Local.DecideTeam(term, R32(p, 28), p.Length >= 36 ? R32(p, 32) : uint.MaxValue, auto, SeatGroupSizes);
-                var r = Header(32, 13, 1);
-                U32(r, 12, 2);
-                r[16] = teamFlag;
-                EchoTail(r, p);
-                if (spread is null) return new[] { new LmOutbound(2, r, "ulg-reply id=13 flag=1 (decide team: no change)") };
-                var four = Spread4(spread);
-                return new[]
+                var req = (byte[])p.Clone();
+                if (allowDefer && Mesh is not null && DeferredSink is { } sink && Local.DeferDecide(term, () => sink(DecideReply(req, term))))
                 {
-                    new LmOutbound(2, four, $"ulg-reply id=4 (team {spread.A0})"),
-                    new LmOutbound(2, r, $"ulg-reply id=13 flag=1 (decide team, flag {teamFlag})"),
-                    new LmOutbound(2, (byte[])four.Clone(), $"ulg-relay id=4 (team {spread.A0})", ToOthers: true, BootedOnly: Deferring),
-                };
+                    _deferred = true;
+                    return Array.Empty<LmOutbound>();
+                }
+                return DecideReply(p, term);
             }
             case 14:
                 // [2026-11-29, EXV-43] LGEntryMatching (in-store room entry). The official LM always returns an empty
@@ -463,15 +475,76 @@ public sealed class LmBootResponder
             case 29:
                 // LGLiveRecvCheck / LGLiveAddInfo (one cab per match, at loading). The official LM returns a 31 for each
                 // (+12 = 1 for 27, 0 for 29) and broadcasts id 28 to every cab; the built-in LM left both unanswered.
+                // [2026-12-02] With LiveMonitor on, the 27 also gets the id 28 (to this cab and every other cab, before the
+                // 31, as in the 12-02 capture). The official LM sends a second 28 after the 29 to some cabs only; which
+                // ones differs between matches in the capture, so that one is not reproduced.
                 {
                     var r = Return31(p);
                     if (id == 27) U32(r, 12, 1);
-                    return new[] { new LmOutbound(2, r, $"ulg-reply id=31 flag=1 (live {id})") };
+                    var live = new List<LmOutbound>();
+                    if (LiveMonitor && id == 27 && p.Length >= 52)
+                    {
+                        var m = LiveCheck28(p);
+                        live.Add(new LmOutbound(2, m, "ulg-reply id=28 (live check)"));
+                        live.Add(new LmOutbound(2, (byte[])m.Clone(), "ulg-relay id=28 (live check)", ToOthers: true, BootedOnly: Deferring));
+                    }
+                    live.Add(new LmOutbound(2, r, $"ulg-reply id=31 flag=1 (live {id})"));
+                    return live;
                 }
             default:
                 return Array.Empty<LmOutbound>();
         }
     }
+
+    /// <summary>The answers to one ULG 13: the 13 return and, when the store state changed, id 4 code 8 to every cab.</summary>
+    private IReadOnlyList<LmOutbound> DecideReply(byte[] p, uint term)
+    {
+        var auto = p.Length > 36 ? p[36] : (byte)0;
+        var (_, teamFlag, spread) = Local.DecideTeam(term, R32(p, 28), p.Length >= 36 ? R32(p, 32) : uint.MaxValue, auto, SeatGroupSizes);
+        var r = Header(32, 13, 1);
+        U32(r, 12, 2);
+        r[16] = teamFlag;
+        EchoTail(r, p);
+        if (spread is null) return new[] { new LmOutbound(2, r, "ulg-reply id=13 flag=1 (decide team: no change)") };
+        var four = Spread4(spread);
+        return new[]
+        {
+            new LmOutbound(2, four, $"ulg-reply id=4 (team {spread.A0})"),
+            new LmOutbound(2, r, $"ulg-reply id=13 flag=1 (decide team, flag {teamFlag})"),
+            new LmOutbound(2, (byte[])four.Clone(), $"ulg-relay id=4 (team {spread.A0})", ToOthers: true, BootedOnly: Deferring),
+        };
+    }
+
+    /// <summary>
+    /// [2026-12-02] ULG 28 (LGLiveCheckResponce, 128 B, flag 0) as the official LM built it for a ULG 27 in the 12-02
+    /// captures (four matches, same shape every time). Dwords: +16 0x6d5a00, +24 1, +28 and the port at +48 copied from
+    /// the request, +32 an address word (bytes 0x0a, the LM address' last octet, 0, the cab address' last octet), then two
+    /// more entries for the LM itself (address word 0x0a, last octet, 0, 2; port = the LM's session port; flag 2, the last 0),
+    /// +116 0x7fffffff. +12 and +120/+124 were stack leftovers in the capture (different every match); +12 is 0 here and
+    /// +120 carries <see cref="ProcessWord"/>.
+    /// </summary>
+    public byte[] LiveCheck28(byte[] request)
+    {
+        var r = Header(128, 28, 0);
+        var lmWord = 0x0Au | ((uint)LmAddress.GetAddressBytes()[^1] << 8);
+        U32(r, 16, 0x006D5A00);
+        U32(r, 24, 1);
+        U32(r, 28, R32(request, 28));
+        U32(r, 32, lmWord | (R32(request, 32) >> 24 << 24));
+        U32(r, 48, R32(request, 48));
+        U32(r, 52, 2);
+        U32(r, 60, lmWord | (2u << 24)); U32(r, 76, LmSessionPort); U32(r, 80, 2);
+        U32(r, 88, lmWord | (2u << 24)); U32(r, 104, LmSessionPort);
+        U32(r, 116, 0x7FFFFFFF);
+        U32(r, 120, ProcessWord);
+        return r;
+    }
+
+    /// <summary>
+    /// [2026-12-02] A fixed nonzero value for words the official LM leaves unset (stack leftovers): the same in every
+    /// message of one LM process, different between processes in the captures. Chosen once per process; cabs ignore it.
+    /// </summary>
+    public static uint ProcessWord { get; set; } = (uint)Random.Shared.NextInt64(0x01000000, 0x7FFFFFFF);
 
     /// <summary>The 32 B return (id 31 flag 1) the official LM sends for calls without a value: zeros, then the
     /// request's last 8 bytes, which the cab uses to match the return to its call.</summary>
@@ -541,8 +614,10 @@ public sealed class LmBootResponder
     }
 
     /// <summary>[2026-11-29] ULG 4 (LGSpreadInfo, 56 B): +16 the cabs' handler, +24 terminal, +28 code, +32/+36/+40 the
-    /// values. Words the official LM leaves unset carry what the built-in LM sent before (0; the LM id at +36 for codes 6
-    /// and 11; 0x1b7d9510 at +40 for code 3, else ffffffff), the cabs ignore them.</summary>
+    /// values. Words the official LM leaves unset carry what the built-in LM sent before (0; the LM id at +36 for code
+    /// 11; 0x1b7d9510 at +40 for code 3, else ffffffff), the cabs ignore them. [2026-12-02] From the 12-02 captures: code 6
+    /// has 0 at +36 (not the LM id), and codes 0, 1, 2 and 6 carry a nonzero word at +40 that is the same in every message
+    /// of one LM process (<see cref="ProcessWord"/>).</summary>
     private byte[] Spread4(LmLocalGroup.Spread sp)
     {
         var r = Header(56, 4, 0);
@@ -550,8 +625,8 @@ public sealed class LmBootResponder
         U32(r, 24, sp.Terminal);
         U32(r, 28, sp.Code);
         U32(r, 32, sp.A0 ?? 0);
-        U32(r, 36, sp.A1 ?? (sp.Code is 6 or 11 ? LmId : 0));
-        U32(r, 40, sp.A2 ?? (sp.Code == 3 ? 0x1B7D9510u : 0xFFFFFFFFu));
+        U32(r, 36, sp.A1 ?? (sp.Code == 11 ? LmId : 0));
+        U32(r, 40, sp.A2 ?? (sp.Code == 3 ? 0x1B7D9510u : sp.Code is 0 or 1 or 2 or 6 ? ProcessWord : 0xFFFFFFFFu));
         return r;
     }
 

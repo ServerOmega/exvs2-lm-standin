@@ -494,6 +494,7 @@ public sealed class RelayNode : IAsyncDisposable
                     _o.Info($"cab {from.Address} restarted on a new session port; its old link is gone");
                 }
                 cab = new RelayCab { Link = new CabLink(from), Local = NewLocalApp() };
+                AttachDeferredSink(cab);
                 _cabs[from.ToString()] = cab;
             }
 
@@ -505,6 +506,7 @@ public sealed class RelayNode : IAsyncDisposable
                 _byKey.Remove(cab.Key);
                 cab.Up = false;
                 cab.Local = NewLocalApp();
+                AttachDeferredSink(cab);
                 cab.Last.Clear();
                 cab.Refused = false; cab.RefusedWhy = null; cab.Retrying = false;
                 _o.Info($"{from.Address} is reconnecting");
@@ -616,7 +618,7 @@ public sealed class RelayNode : IAsyncDisposable
         var sends = new List<byte[]>();
         Interlocked.Increment(ref LocalAnswers);
         var outs = cab.Local.Handle(kind, payload, out _, out var ulgId);
-        if (kind == 2) NoteLocal(cab, payload, ulgId, outs);
+        if (kind == 2) NoteLocal(cab, payload, ulgId, outs, cab.Local.LastDeferred);
         else if (kind == 0) NoteMesh(cab, kind, payload, outs);
         foreach (var o in outs)
         {
@@ -625,6 +627,34 @@ public sealed class RelayNode : IAsyncDisposable
             else sends.AddRange(cab.Link.Enqueue(o.Kind, o.Payload, Now));
         }
         return sends;
+    }
+
+    /// <summary>[2026-12-02] ULG 13 from several cabs inside one short window is decided in seat order (the official LM's
+    /// tick: the lower seat opens the team). The built-in LM holds each request for the window and hands the answers here
+    /// when it is decided: to this cab, and the ToOthers ones to the other local cabs, as <see cref="AnswerLocally"/> does.</summary>
+    private void AttachDeferredSink(RelayCab cab)
+    {
+        var app = cab.Local;
+        app.DeferredSink = outs => DeliverDeferred(cab, app, outs);
+    }
+
+    private void DeliverDeferred(RelayCab cab, LmApplication app, IReadOnlyList<LmOutbound> outs)
+    {
+        var sends = new List<byte[]>();
+        lock (_lock)
+        {
+            if (!ReferenceEquals(cab.Local, app) || !cab.Link.IsEstablished) return; // the cab reconnected or left meanwhile
+            var tag = CabTag(cab); var seat = SeatFor(cab.Link.Peer);
+            foreach (var o in outs) _journal?.ToCab(tag, seat, o.Kind, o.Payload, o.ToOthers);
+            foreach (var o in outs)
+            {
+                if (o.ToOthers) { RelayToLocalCabs(cab, o); continue; }
+                if (o.DelayMs > 0) { var c = cab; var oo = o; _ = Task.Run(async () => { await Task.Delay(oo.DelayMs); await EnqueueAndSend(c, oo.Kind, oo.Payload); }); }
+                else sends.AddRange(cab.Link.Enqueue(o.Kind, o.Payload, Now));
+            }
+        }
+        var peer = cab.Link.Peer;
+        _ = Task.Run(async () => { foreach (var d in sends) await SendUdp(d, peer); });
     }
 
     private static string CabTag(RelayCab cab) => "port " + cab.Link.Peer.Port;
@@ -640,10 +670,10 @@ public sealed class RelayNode : IAsyncDisposable
 
     /// <summary>Journal one locally answered cab message and its answers; warn once per cab and id when there was none
     /// (call under _lock).</summary>
-    private void NoteLocal(RelayCab cab, byte[] payload, ushort ulgId, IReadOnlyList<LmOutbound> outs)
+    private void NoteLocal(RelayCab cab, byte[] payload, ushort ulgId, IReadOnlyList<LmOutbound> outs, bool deferred = false)
     {
         if (!LmTrafficJournal.TryUlg(payload, out var id, out var flag)) return;
-        var answered = outs.Count > 0 || id == Exvs2LmStandin.Ulg.UlgIds.NoticeTournamentState;
+        var answered = outs.Count > 0 || deferred || id == Exvs2LmStandin.Ulg.UlgIds.NoticeTournamentState;
         var tag = CabTag(cab); var seat = SeatFor(cab.Link.Peer);
         var written = _journal?.FromCab(tag, seat, 2, payload, answered ? null : "unanswered") ?? false;
         if (written || id != Exvs2LmStandin.Ulg.UlgIds.Keepalive)
