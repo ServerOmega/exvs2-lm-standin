@@ -560,7 +560,10 @@ async Task ReceiveLoop(ushort localPort, UdpClient s)
 
         var data = r.Buffer;
         var from = r.RemoteEndPoint;
-        if (from.Address.Equals(listen))
+        // Self echo = our own LM announce or anything from our own session port. A cab on this PC that shares the
+        // LM address (single IP) sends from the same IP, so the IP alone is not enough.
+        if (from.Address.Equals(listen) && (from.Port == sessionPort
+            || (DiscoveryPacket.TryParse(data, out var selfAnn) && selfAnn.IsLm && selfAnn.Address.Equals(listen))))
         {
             Interlocked.Increment(ref selfEchoes);
             if (Interlocked.Increment(ref selfLogged) <= 20)

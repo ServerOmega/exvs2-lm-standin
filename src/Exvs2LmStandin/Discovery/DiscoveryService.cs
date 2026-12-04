@@ -54,7 +54,9 @@ public sealed class DiscoveryService
     public byte[]? TryBuildReply(ReadOnlySpan<byte> incoming, out DiscoveryPacket? cab)
     {
         cab = null;
-        if (!DiscoveryPacket.TryParse(incoming, out var parsed) || parsed.IsLm || parsed.Address.Equals(AdvertiseAddress))
+        // Our own announces are role 2 (IsLm). A cab announce from our own address is a real cab on this PC
+        // sharing the LM address (single IP), so it gets a reply like any other cab.
+        if (!DiscoveryPacket.TryParse(incoming, out var parsed) || parsed.IsLm)
         {
             return null;
         }
