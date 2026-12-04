@@ -640,7 +640,7 @@ public sealed class RelayNode : IAsyncDisposable
 
     private LmApplication NewLocalApp() => new(_o.LanIp, 48000, serial: _o.Serial,
         // Null settings would otherwise turn the mesh on just because a tracking hub is attached (test convention).
-        bootSettings: _o.LmSettings ?? new LmBootSettings { PeerSync = false }, terminals: _localTerminals)
+        bootSettings: _o.LmSettings ?? new LmBootSettings(), terminals: _localTerminals)
     {
         AnnounceAfterBoot = _o.PeerSyncAfterBoot && LmBootSettings.PeerSyncFor(_o.LmSettings),
     };

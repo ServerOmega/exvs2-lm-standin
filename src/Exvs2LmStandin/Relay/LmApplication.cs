@@ -29,7 +29,7 @@ public sealed class LmApplication
         {
             BootSettings = bootSettings is { IsEmpty: false } ? bootSettings : null,
             // Attach a passed hub even when the mesh is off (id 3 snapshots). Tests that pass a hub and no settings
-            // still get the mesh. Hosts pass settings, so default stays off.
+            // still get the mesh. Null or Default settings now mean on (2026-12-04).
             Terminals = terminals,
             PeerSync = bootSettings is null ? terminals is not null : LmBootSettings.PeerSyncFor(bootSettings),
             LanMatching = terminals is not null && LmBootSettings.LanMatchingFor(bootSettings),

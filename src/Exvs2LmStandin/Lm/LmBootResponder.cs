@@ -22,7 +22,7 @@ public sealed record LmOutbound(byte Kind, byte[] Payload, string Why, int Delay
 /// cab ULG 27 / 29 (live)   -> 31 (+12 = 1 for 27, 0 for 29); 27 also gets the id 28 to every cab unless LiveMonitor is off (default on, 2026-12-02)
 /// Every 31 return ends with the request's last 8 bytes (the cab matches the return to its call by them).
 /// </code>
-/// With <see cref="Terminals"/> and <see cref="PeerSync"/> on (lmSettings.peerSync, default off; GAPS-20261124 G1/G2/G4), as the official LM
+/// With <see cref="Terminals"/> and <see cref="PeerSync"/> on (lmSettings.peerSync, default on since 2026-12-04; GAPS-20261124 G1/G2/G4), as the official LM
 /// (with peerSync off every reply is the one-cab template, as in da595d9):
 /// <code>
 /// cab ctl 13               -> every listed cab: ctl 0 per terminal [joining terminals, LM, the others] + 13 reply
@@ -58,7 +58,7 @@ public sealed class LmBootResponder
     public LmTerminalHub? Terminals { get; set; }
     /// <summary>Official-LM mesh (ctl 13 peer list to every cab, cab-left notices, clock mesh). Default is "on when
     /// <see cref="Terminals"/> is set" so existing tests that only attach a hub keep mesh behaviour. The host sets this
-    /// from <see cref="LmBootSettings.PeerSyncFor"/> (default off).</summary>
+    /// from <see cref="LmBootSettings.PeerSyncFor"/> (default on since 2026-12-04).</summary>
     public bool PeerSync { get => _peerSync ?? Terminals is not null; set => _peerSync = value; }
     private bool? _peerSync;
     /// <summary>[2026-11-25 fix] The shared terminal list is used only with the peer-sync mesh on. With it off every reply

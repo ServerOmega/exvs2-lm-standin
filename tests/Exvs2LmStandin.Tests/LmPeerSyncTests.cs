@@ -655,11 +655,16 @@ public class LmPeerSyncTests
     // ---------- settings ----------
 
     [Fact]
-    public void Settings_default_peer_sync_off_lan_matching_off()
+    public void Settings_default_peer_sync_on_lan_matching_off()
     {
-        Assert.False(LmBootSettings.PeerSyncFor(null));
+        Assert.True(LmBootSettings.PeerSyncFor(null));
+        Assert.True(LmBootSettings.PeerSyncFor(new LmBootSettings()));
+        Assert.True(new LmBootSettings().PeerSyncOn);
+        Assert.False(LmBootSettings.PeerSyncFor(new LmBootSettings { PeerSync = false }));
         Assert.False(LmBootSettings.LanMatchingFor(null));
-        Assert.Null(LmTerminalHub.For(null));
+        Assert.NotNull(LmTerminalHub.For(null));
+        Assert.NotNull(LmApplication.NewTerminalsFor(null));
+        Assert.NotNull(LmApplication.NewTerminalsFor(new LmBootSettings()));
         Assert.Null(LmTerminalHub.For(new LmBootSettings { PeerSync = false }));
         Assert.Null(LmApplication.NewTerminalsFor(new LmBootSettings { PeerSync = false }));
         Assert.NotNull(LmApplication.NewTerminalsFor(new LmBootSettings { PeerSync = true }));
@@ -773,13 +778,42 @@ public class LmPeerSyncTests
     }
 
     [Fact]
-    public void Off_with_no_settings_object_at_all_is_the_one_cab_template()
+    public void With_no_settings_and_no_terminal_list_each_cab_still_gets_the_one_cab_template()
     {
+        // A bare LmApplication (no boot settings, no hub) does not start a mesh by itself.
         var a = new LmApplication(LmIp, now: () => Now);
         var b = new LmApplication(LmIp, now: () => Now);
         Boot(a, A, 0);
         var t = Boot(b, B, 1).Single(o => Id(o.Payload) == 9).Payload;
         Assert.Equal(Template9(B, 1), t);
+    }
+
+    [Fact]
+    public void Default_and_null_settings_turn_peer_sync_on()
+    {
+        var shared = LmApplication.NewTerminalsFor(null);
+        Assert.NotNull(shared);
+        var a = new LmApplication(LmIp, now: () => Now, bootSettings: null, terminals: shared);
+        var b = new LmApplication(LmIp, now: () => Now, bootSettings: new LmBootSettings(), terminals: shared);
+        Boot(a, A, 0);
+        Assert.Contains(b.Handle(0, Ctl(13, B), out _, out _), o => o.ToOthers);
+        var t = b.Handle(2, Terminal9(B, 1), out _, out _).Single(o => Id(o.Payload) == 9).Payload;
+        Assert.Equal(new[] { A, B }, Table9Ids(t));
+        Assert.NotEqual(Template9(B, 1), t);
+    }
+
+    [Fact]
+    public void Default_on_with_one_cab_lists_only_that_cab()
+    {
+        var shared = LmApplication.NewTerminalsFor(new LmBootSettings());
+        Assert.NotNull(shared);
+        var a = new LmApplication(LmIp, now: () => Now, bootSettings: new LmBootSettings(), terminals: shared);
+        var t = Boot(a, A, 0).Single(o => Id(o.Payload) == 9).Payload;
+        var ids = Table9Ids(t);
+        Assert.Contains(A, ids);
+        Assert.DoesNotContain(B, ids);
+        // The official-style table can also include the LM's own id; only this one cab is listed.
+        Assert.True(ids.Length is 1 or 2, string.Join(",", ids));
     }
 
     [Fact]

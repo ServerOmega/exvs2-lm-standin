@@ -54,7 +54,7 @@ static class RelayCli
               --lm-settings-file FILE  LM settings the local fallback sends at cab boot (JSON, the "lmSettings"
                                      object from standin.json; docs/PROTOCOL.md §5). Hub LMs use "lmSettings" in --lms-file
               --lm-peer-sync on|off  store terminal sync like the official LM (peer list to every cab, live
-                                     terminal table, cab-left notice); default off. Off sends the one-cab replies (da595d9). Overrides the settings file
+                                     terminal table, cab-left notice); default on. Off sends the one-cab replies (da595d9). Overrides the settings file
               --lan-matching on|off  EXPERIMENTAL, reserved for in-store (LAN) matching; no effect yet (the clock
                                      mesh comes with --lm-peer-sync). Default off. Overrides the settings file
               --lm-live-monitor on|off  answer a cab's live-monitor check (ULG 27) with the id 28 broadcast like the

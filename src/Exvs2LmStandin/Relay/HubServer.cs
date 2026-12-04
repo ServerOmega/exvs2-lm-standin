@@ -780,7 +780,7 @@ public sealed class HubServer : IAsyncDisposable
             var prev = replaced.FirstOrDefault(c => c.Ip.Equals(addr) && c.Port == m.Port);
             var since = mine?.SinceUtc ?? prev?.SinceUtc;
             var terminals = shared ? lm.Terminals : (s.Terminals ??= LmApplication.NewTrackingHub());
-            cab = new HubCab(m.Key, addr, m.Port, new LmApplication(s.LanIp, 48000, lm.Def.Serial ?? _o.Serial, _o.Now, lm.Def.LmSettings ?? new Exvs2LmStandin.Lm.LmBootSettings { PeerSync = false }, terminals), s, since);
+            cab = new HubCab(m.Key, addr, m.Port, new LmApplication(s.LanIp, 48000, lm.Def.Serial ?? _o.Serial, _o.Now, lm.Def.LmSettings ?? new Exvs2LmStandin.Lm.LmBootSettings(), terminals), s, since);
             if (prev is not null) cab.Seat = prev.Seat; // keeps the seat it said, until it says another
             sameAs = prev?.Key;
 

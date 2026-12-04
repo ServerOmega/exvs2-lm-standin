@@ -220,7 +220,7 @@ var handler = new MinimalUlgHandler();
 string? lmSerial = null;
 if (serialFile is not null && File.Exists(serialFile)) lmSerial = File.ReadAllText(serialFile).Trim();
 var responder = new LmBootResponder(listen, sessionPort, lmSerial) { BootSettings = cfg.LmSettings is { IsEmpty: false } bs ? bs : null };
-// [2026-11-24] Peer sync (lmSettings.peerSync, default off since 2026-11-25): live 9r, ctl 13 peer list, clock mesh.
+// [2026-11-24] Peer sync (lmSettings.peerSync, default on since 2026-12-04): live 9r, ctl 13 peer list, clock mesh.
 // A tracking list is always shared so a joining cab can be sent id 3 for the cabs already here even when the mesh
 // is off (live 2026-11-25 15:13 PT: only later cabs showed up on the in-store team list). One responder per cab.
 var peerTerminals = new LmTerminalHub();
