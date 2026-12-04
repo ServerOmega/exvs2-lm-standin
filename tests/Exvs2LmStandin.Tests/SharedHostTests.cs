@@ -20,11 +20,11 @@ public sealed class SharedHostTests
 
     static ushort Free(params ushort[] not)
     {
-        for (var i = 0; i < 50; i++)
+        for (var i = 0; i < 200; i++)
         {
             using var u = new UdpClient(new IPEndPoint(Lan, 0));
             var p = (ushort)((IPEndPoint)u.Client.LocalEndPoint!).Port;
-            if (p < 60000 && !not.Contains(p) && !not.Contains((ushort)(p + 1))) return p;
+            if (p < 65000 && !not.Contains(p) && !not.Contains((ushort)(p + 1))) return p;
         }
         throw new InvalidOperationException("no free port");
     }
