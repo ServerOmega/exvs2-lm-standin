@@ -33,7 +33,7 @@ public sealed class LmTerminalHub
     /// sends it at its own idle drop instead (RelayDefaults.IdleSeconds, 15 s), where the cab's link is closed.</summary>
     public const int LinkLostSeconds = 20;
 
-    /// <summary>A new list when <paramref name="s"/> has the peer-sync mesh on, else null (mesh off, the default).</summary>
+    /// <summary>A new list when <paramref name="s"/> has the peer-sync mesh on (the default), else null (explicit off).</summary>
     public static LmTerminalHub? For(LmBootSettings? s) => LmBootSettings.PeerSyncFor(s) ? new LmTerminalHub() : null;
 
     private readonly object _gate = new();

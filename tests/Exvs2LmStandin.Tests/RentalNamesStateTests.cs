@@ -41,13 +41,13 @@ public class RentalNamesStateTests
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
-    public void In_match_state_8_spreads_6_with_the_lm_id(byte b32)
+    public void In_match_state_8_spreads_6_with_zero_and_the_process_word(byte b32)
     {
         var (s, all) = Answer(State(8, b32));
         Assert.Equal(6, s[28]);
         Assert.Equal(b32, s[32]);
-        Assert.Equal(R.LmId, U(s, 36));
-        Assert.Equal(0xFFFFFFFFu, U(s, 40));
+        Assert.Equal(0u, U(s, 36));                                                            // 12-02 capture: 0, not the LM id
+        Assert.Equal(LmBootResponder.ProcessWord, U(s, 40));                                   // 12-02 capture: a nonzero per-process word
         Assert.Equal(CabId, U(s, 24));
         Assert.Contains(all, o => o.ToOthers && o.Payload.SequenceEqual(s));                    // every other cab gets it too
         Assert.Contains(all, o => BinaryPrimitives.ReadUInt16LittleEndian(o.Payload.AsSpan(4)) == 31); // and the ack

@@ -308,7 +308,7 @@ public partial class MultiLmEndToEndTests
 
     static LmCatalog Catalog(LmSharing casualSharing = LmSharing.Isolated, int casualMax = 16, SeatConflictPolicy conflict = SeatConflictPolicy.Keep, bool peerSync = false)
     {
-        var settings = peerSync ? new Exvs2LmStandin.Lm.LmBootSettings { PeerSync = true } : null;
+        var settings = new Exvs2LmStandin.Lm.LmBootSettings { PeerSync = peerSync };
         return new(new[]
         {
             new LmDefinition { Id = "main", Name = "Main", LmSettings = settings },
@@ -350,7 +350,7 @@ public partial class MultiLmEndToEndTests
                 SessionPort = 0, Discovery = false, Lm = lm, LmCode = code, JoinRetryMs = retryMs, SeatConflict = seat,
                 IdleSeconds = idleSeconds ?? RelayDefaults.IdleSeconds, DeadAfterMs = deadAfterMs ?? RelayDefaults.DeadAfterMs,
                 IdleHoldMs = idleHoldMs ?? RelayDefaults.SeatHoldMs,
-                LmSettings = peerSync ? new Exvs2LmStandin.Lm.LmBootSettings { PeerSync = true } : null,
+                LmSettings = new Exvs2LmStandin.Lm.LmBootSettings { PeerSync = peerSync },
                 // Tests expect a fast reconnect; production defaults are 10 s .. 5 min.
                 HubRetryMinMs = 200, HubRetryMaxMs = 1000, HubRetryJitter = 0,
                 Info = L, Warn = L, Debug = L,

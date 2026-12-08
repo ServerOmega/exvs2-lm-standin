@@ -278,19 +278,20 @@ Two more keys inside `lmSettings` (they send no settings bytes; restart to chang
 
 ```jsonc
 "lmSettings": {
-  "peerSync": false,     // default off: the one-cab replies (9r template, requester-only peer list), as da595d9.
-                         // on = the official-LM mesh: live terminal table of every connected cab, peer list on
-                         // every join, cab-left notices. Both the mesh and the live table alone black-screened
-                         // cabs 2-4 (2026-11-25), so leave this off unless you are testing it.
-                         // Cause found 2026-11-25: the cabs probe every terminal they are told about and drop the
-                         // registration when a probe for another cab gets the self answer; peerSync now includes
-                         // the clock mesh (below) that answers those probes like the official LM. Untested on cabs.
-  "lanMatching": false   // EXPERIMENTAL, default off, no effect yet: reserved for in-store (LAN) matching. Its clock
+  "peerSync": true,      // default on since 2026-12-04 (omit the key, or null): the official-LM mesh — live
+                         // terminal table of every connected cab, peer list on every join, cab-left notices, and
+                         // the clock mesh. false = the one-cab replies (9r template, requester-only peer list),
+                         // as da595d9. A saved false stays off. A single cab is harmless (the list has only that cab).
+                         // The mesh black-screened cabs 2-4 on 2026-11-25 before the clock mesh was included.
+  "lanMatching": false,  // EXPERIMENTAL, default off, no effect yet: reserved for in-store (LAN) matching. Its clock
                          // mesh moved into peerSync. Room formation is not built (never captured)
+  "liveMonitor": true    // default on (since 2026-12-02). Answers a cab's live-monitor check (ULG 27) with the id 28
+                         // broadcast to every cab, like the official LM. false = the old behaviour (the return only).
+                         // Not run on real cabs yet.
 }
 ```
 
-Command line: `--lm-peer-sync on|off`, `--lan-matching on|off` (stand-in and relay); settings menu page L.
+Command line: `--lm-peer-sync on|off`, `--lan-matching on|off`, `--lm-live-monitor on|off` (stand-in and relay); settings menu page L.
 `"peerSync": false` gives exactly the old answers. Details: docs/PROTOCOL.md §3c.
 
 Disk use for logs is capped at about `logMaxSizeMb × logMaxFiles` (200 MB with the defaults).

@@ -184,6 +184,9 @@ From real-LM captures (unique seqs per cab session):
   | 2 | 2 | — | ffffffff |
   | 6 / 8 | 11 | LM id (40 64 02 \<LM last octet\>) | ffffffff |
 
+  (2026-12-02: the 12-02 captures show +36 = 0 for LM state 6 and a nonzero per-process word at +40 for states 0, 1, 2 and 6;
+  see §2d.)
+
 - The real LM also sends a kind-0 type-0 control request about every 8 s; the cab answers with flag 1.
 - Stand-in test at 13:23 PT, 11/17: the cab sent id 8 with state 11 at hello+30 s. We answered with an all-zero id 4 (no cab id, state 0).
   The cab then dropped the link 24 s later without sending an `ff` record, and showed a disconnect error.
@@ -228,6 +231,23 @@ captures. The table above (2c) is superseded; the code is `LmLocalGroup`.
   the seat opened a team, 0 when it joined one; id 4 code 8 (team number, seat group, wanted partner) spreads. 11/27
   capture: seat 1 asking for seat 4 opened team 0 (flag 1, wanted 3); seat 4 asking for seat 1 joined it (flag 0, wanted
   -1); two seats asking for anyone opened teams 1 and 2 (flag 1).
+- Same-tick ULG 13 (12-02 capture, v2): the official LM decides on its own tick and takes the lower seat first. Seats 2
+  and 3 named each other 11 ms apart (seat 3 first on the wire, 18:44:16.556 and .567); both were answered at .589
+  (33 and 22 ms later) and seat 2 got flag 1 (opener), seat 3 flag 0. The stand-in holds a ULG 13 for
+  `LmLocalGroup.DecideWindowMs` (30 ms, from the first request of a burst) and decides the burst lowest seat index
+  first, so the lower seat opens. Needs a host that can send the late replies (the relay node does; the plain
+  `Exvs2LmStandin.Host` console does not, and decides on arrival) and peer sync on (one shared store).
+- ULG 27 live check (3400 B; one cab per match, with a 1104 B ULG 29 right behind it): the official LM broadcasts
+  an id 28 (128 B, flag 0) to all four cabs, sender included, ahead of the 31 return; after the 29 it sometimes sends a second
+  28 to some of the cabs (to one cab in one match, to three in two, none in the fourth; not tied to the sender), so
+  that one is not reproduced.
+  Layout of the 28 (dwords): +16 0x6d5a00, +24 1, +28 = the 27's +28, +32 = 0x0a, LM last octet, 0, cab last octet,
+  +48 = the 27's +48 (port), +52 2, then two entries for the LM (+60 and +88: 0x0a, LM last octet, 0, 2; +76 / +104 the
+  LM session port; +80 2, +108 0), +116 0x7fffffff; +12 and +120/+124 are stack leftovers. Sent by
+  default since 2026-12-02 (`lmSettings.liveMonitor`, false = off, the old behaviour); no cab has been run against it yet.
+- Id 4 words the official LM leaves unset (12-02 captures): code 6 has 0 at +36 (not the LM id), and codes 0, 1, 2 and 6
+  carry a nonzero +40 word that is the same in every message of one LM process (different between processes). The
+  stand-in sends one random nonzero word per process. Cosmetic: the cabs do not read it.
 - Not modelled yet, the in-store room engine: ULG 14 entry matching (the LM returns an empty response; the room shows up
   as id 4 code 9) and ULG 7 start in game. No capture has either. Needed: a pass-through capture of two teams that are
   decided and then enter matching through to a started battle, with the official LM's id 4 code 9 / ULG 7 traffic.

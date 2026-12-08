@@ -29,10 +29,11 @@ public sealed class LmApplication
         {
             BootSettings = bootSettings is { IsEmpty: false } ? bootSettings : null,
             // Attach a passed hub even when the mesh is off (id 3 snapshots). Tests that pass a hub and no settings
-            // still get the mesh. Hosts pass settings, so default stays off.
+            // still get the mesh. Null or Default settings now mean on (2026-12-04).
             Terminals = terminals,
             PeerSync = bootSettings is null ? terminals is not null : LmBootSettings.PeerSyncFor(bootSettings),
             LanMatching = terminals is not null && LmBootSettings.LanMatchingFor(bootSettings),
+            LiveMonitor = LmBootSettings.LiveMonitorFor(bootSettings),
         };
 
     /// <summary>A shared terminal list used even when the peer-sync mesh is off (id 3 snapshots for a joining cab).</summary>
@@ -54,6 +55,12 @@ public sealed class LmApplication
     /// already left (Exit &amp; Save) or never joined.</summary>
     public LmOutbound? LinkLost() => _responder.LinkLost();
 
+    /// <summary>[2026-12-02] Where the late answers of a held ULG 13 go (see <see cref="LmBootResponder.DeferredSink"/>).
+    /// Set by a host that can send them; null = ULG 13 is answered on arrival.</summary>
+    public Action<IReadOnlyList<LmOutbound>>? DeferredSink { get => _responder.DeferredSink; set => _responder.DeferredSink = value; }
+    /// <summary>The last <see cref="Handle"/> held its answer for <see cref="DeferredSink"/> (so "no answers" is not "unanswered").</summary>
+    public bool LastDeferred { get; private set; }
+
     /// <summary>[2026-11-24] Keep the terminal list current for a message another LM answers (the relay while the hub
     /// is up: its local clock answers need the list). Sends nothing. Only presence, terminal, state, card and prepare messages.</summary>
     public void Observe(byte kind, byte[] payload)
@@ -67,7 +74,7 @@ public sealed class LmApplication
         else if (kind == SessionFraming.MessageKind && payload.Length >= 8)
         {
             var id = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(payload.AsSpan(4));
-            if (id is 9 or 8 or 11 or 12 or 13) _responder.OnUlg(payload);
+            if (id is 9 or 8 or 11 or 12 or 13) _responder.OnUlg(payload, allowDefer: false); // the other LM answers; only keep the state
         }
     }
     public byte? LastState { get; private set; }
@@ -90,6 +97,7 @@ public sealed class LmApplication
     {
         ev = CabEvent.None;
         ulgId = 0;
+        LastDeferred = false;
         if (kind == ControlMessages.Kind)
         {
             if (!ControlMessages.TryParse(payload, out var ctl)) return Array.Empty<LmOutbound>();
@@ -105,6 +113,7 @@ public sealed class LmApplication
             if (ulg.Id == 11 && ulg.Flag == 0) ev = CabEvent.CardInserted;
             if (ulg.Id == 8 && payload.Length > 28 && LastState != payload[28]) { LastState = payload[28]; ev = CabEvent.State; }
             var r = _responder.OnUlg(payload);
+            if (_responder.TakeDeferred()) { LastDeferred = true; return r; }
             if (r.Count > 0 || ulg.Id == UlgIds.NoticeTournamentState) return r;
             var fb = _handler.Replies(ulg);
             if (fb.Count == 0) { if (ev == CabEvent.None) ev = CabEvent.Unanswered; return Array.Empty<LmOutbound>(); }

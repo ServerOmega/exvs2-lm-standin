@@ -26,9 +26,10 @@ public sealed class LmBootSettings
 
     /// <summary>[2026-11-24, GAPS G1/G2/G4] Store terminal mesh like the official LM: the peer list to every cab on each
     /// join (ctl 13), cab-left notices (ctl 0 +16 0x20e340) and (since 2026-11-25) the clock mesh between cabs, which the
-    /// cabs need once they are told about each other. Null/false = off
-    /// (default since 2026-11-25: the mesh caused black screens on some stores). The live terminal table (9r: one slot
-    /// per connected cab) is sent only with this on; off sends the one-cab 9r template like da595d9. Sends no bytes of its own into 10r/9r settings.</summary>
+    /// cabs need once they are told about each other. Null/true = on (default since 2026-12-04, like the official LM);
+    /// false = off, which is the one-cab 9r template like da595d9. It was default off from 2026-11-25 because the mesh
+    /// caused black screens before the clock mesh was included. The live terminal table (9r: one slot per connected cab)
+    /// is sent only with this on. A single cab is harmless (the list has only that cab). Sends no bytes of its own into 10r/9r settings.</summary>
     public bool? PeerSync { get; set; }
 
     /// <summary>[2026-11-24, GAPS G5/M1] In-store (LAN) matching support, EXPERIMENTAL. Null/false = off. Its only part so
@@ -37,12 +38,17 @@ public sealed class LmBootSettings
     /// Needs <see cref="PeerSync"/>.</summary>
     public bool? LanMatching { get; set; }
 
-    [JsonIgnore] public bool PeerSyncOn => PeerSync == true;
+    /// <summary>[2026-12-02] Answer a cab's live-monitor check (ULG 27) with the id 28 broadcast like the official LM.
+    /// Null/true = on (default since 2026-12-02); false = off, which is how the stand-in behaved before.</summary>
+    public bool? LiveMonitor { get; set; }
+
+    [JsonIgnore] public bool PeerSyncOn => PeerSync != false;
     [JsonIgnore] public bool LanMatchingOn => LanMatching == true && PeerSyncOn;
 
-    /// <summary>Peer sync mesh for an optional settings object (null settings = default off).</summary>
-    public static bool PeerSyncFor(LmBootSettings? s) => s?.PeerSync == true;
+    /// <summary>Peer sync mesh for an optional settings object (null or unset = default on since 2026-12-04).</summary>
+    public static bool PeerSyncFor(LmBootSettings? s) => s?.PeerSync != false;
     public static bool LanMatchingFor(LmBootSettings? s) => s?.LanMatchingOn ?? false;
+    public static bool LiveMonitorFor(LmBootSettings? s) => s?.LiveMonitor != false;
 
     // ---------- wire layout (docs/PROTOCOL.md §5) ----------
     /// <summary>settingFile[0] starts here in 10r; records are 156 B (settingFile[n] at 28 + 156n).</summary>
@@ -80,13 +86,14 @@ public sealed class LmBootSettings
         TotalConnectionNum is null
         && (Groups is null || Groups.All(g => g is null || g.IsEmpty))
         && (Raw is null || Raw.Count == 0)
-        && PeerSync is null && LanMatching is null;
+        && PeerSync is null && LanMatching is null && LiveMonitor is null;
 
     public LmBootSettings Clone() => new()
     {
         TotalConnectionNum = TotalConnectionNum,
         PeerSync = PeerSync,
         LanMatching = LanMatching,
+        LiveMonitor = LiveMonitor,
         Groups = Groups?.Select(g => g?.Clone()).ToList(),
         Raw = Raw?.Select(r => r with { }).ToList(),
     };
@@ -179,6 +186,7 @@ public sealed class LmBootSettings
         foreach (var r in Raw ?? new()) yield return $"raw offset {r.Offset} = {r.Value} (UNVERIFIED)";
         yield return $"peerSync {(PeerSyncOn ? "on" : "off")}{(PeerSync is null ? "" : " (set)")}";
         yield return $"lanMatching {(LanMatchingOn ? "on (EXPERIMENTAL)" : "off")}{(LanMatching is null ? "" : " (set)")}{(LanMatching == true && !PeerSyncOn ? " (needs peerSync)" : "")}";
+        yield return $"liveMonitor {(LiveMonitor == false ? "off" : "on")}{(LiveMonitor is null ? "" : " (set)")}";
     }
 
     /// <summary>One line for the console/log: "template (unchanged)" or the changed fields.</summary>
@@ -187,6 +195,7 @@ public sealed class LmBootSettings
         var parts = Writes().Select(w => $"{w.Name}={w.Value}").ToList();
         if (PeerSync is bool ps) parts.Add($"peerSync={(ps ? "on" : "off")}");
         if (LanMatching is bool lan) parts.Add($"lanMatching={(lan ? "on" : "off")}");
+        if (LiveMonitor is bool lm) parts.Add($"liveMonitor={(lm ? "on" : "off")}");
         return parts.Count == 0 ? "template (unchanged)" : string.Join(", ", parts);
     }
 }

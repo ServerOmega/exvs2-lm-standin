@@ -19,6 +19,13 @@ public sealed class RelayOptions
     /// (so each reconnect gets a fresh pass). Null = token sign-in.</summary>
     public Func<CancellationToken, Task<CardCredential>>? CardAuth { get; init; }
     public ushort DiscoveryPort { get; init; } = 49000;
+    /// <summary>Single IP: one cab on this PC uses <see cref="LanIp"/> too and holds LanIp:DiscoveryPort itself.
+    /// Windows: discovery listens on 0.0.0.0 (SO_REUSEADDR, like the official LM), so the cab keeps its own bind.
+    /// Replies and announces go out from LanIp on a free port. No extra address, no admin.</summary>
+    public bool SharedHost { get; init; }
+    /// <summary>Single IP on Linux (Wine/Proton): never bind DiscoveryPort; listen here instead. The cab's hook
+    /// (xinput-hook.ini LmDiscoveryAltPort) sends a copy of its discovery broadcast to this port. 0 = off.</summary>
+    public ushort DiscoveryAltPort { get; init; }
     public int Seats { get; init; } = 16;
     /// <summary>0 = any free port (tests only; real cabs need 48000).</summary>
     public ushort SessionPort { get; init; } = 48000;
@@ -378,12 +385,33 @@ public sealed class RelayNode : IAsyncDisposable
     {
         var ports = new List<ushort>();
         if (_o.Discovery) ports.AddRange(Enumerable.Range(_o.DiscoveryPort, _o.Seats).Select(p => (ushort)p));
+        var shared = _o.SharedHost && _o.Discovery;
+        var alt = shared ? _o.DiscoveryAltPort : (ushort)0;
+        if (alt != 0)
+        {
+            ports.Remove(_o.DiscoveryPort);
+            if (!ports.Contains(alt)) ports.Insert(0, alt);
+        }
         _session = Bind(_o.LanIp, _o.SessionPort);
         SessionPort = (ushort)((IPEndPoint)_session.Client.LocalEndPoint!).Port;
         _sockets.Add((SessionPort, _session));
-        foreach (var p in ports.Where(p => p != SessionPort)) _sockets.Add((p, Bind(_o.LanIp, p)));
-        _discoverySocket = _sockets.FirstOrDefault(s => s.Port == _o.DiscoveryPort).Socket;
-        if (_o.Discovery)
+        // Single IP on Windows: wildcard binds share the discovery ports with the cab's own LanIp bind.
+        var listenOn = shared && alt == 0 ? IPAddress.Any : _o.LanIp;
+        foreach (var p in ports.Where(p => p != SessionPort)) _sockets.Add((p, Bind(listenOn, p)));
+        if (shared)
+        {
+            // The cab holds LanIp:DiscoveryPort, so we send from LanIp on a free port (the cab reads the LM address
+            // from the packet, not from the sender).
+            var send = Bind(_o.LanIp, 0);
+            SendPort = (ushort)((IPEndPoint)send.Client.LocalEndPoint!).Port;
+            _sockets.Add((SendPort, send));
+            _discoverySocket = send;
+            _o.Info(alt != 0
+                ? $"single IP: discovery on port {alt} (the cab hook sends a copy there); this PC keeps one address"
+                : $"single IP: discovery shared with the cab on {_o.LanIp}:{_o.DiscoveryPort}; this PC keeps one address");
+        }
+        else _discoverySocket = _sockets.FirstOrDefault(s => s.Port == _o.DiscoveryPort).Socket;
+        if (_o.Discovery && !listenOn.Equals(IPAddress.Any))
         {
             foreach (var b in BroadcastBinding.ExtraReceiveAddresses(_o.LanIp, OperatingSystem.IsWindows(), BroadcastBinding.LocalMask(_o.LanIp)))
                 foreach (var p in ports.Append(SessionPort))
@@ -425,7 +453,7 @@ public sealed class RelayNode : IAsyncDisposable
             catch (OperationCanceledException) { return; }
             catch (ObjectDisposedException) { return; }
             catch (SocketException) { continue; }
-            if (r.RemoteEndPoint.Address.Equals(_o.LanIp) && r.RemoteEndPoint.Port is 48000 or 49000 && _o.Discovery) continue; // own broadcasts
+            if (IsOwnEcho(r.RemoteEndPoint)) continue; // own sends (our own announces are also dropped in OnDiscovery as role 2)
             if (!_o.AllowedCabs.Allows(r.RemoteEndPoint.Address)) continue;
             try
             {
@@ -435,6 +463,14 @@ public sealed class RelayNode : IAsyncDisposable
             catch (Exception ex) { _o.Debug($"packet from {r.RemoteEndPoint} not handled: {ex.Message}"); }
         }
     }
+
+    /// <summary>True for a packet we sent ourselves: from LanIp on our session port or our single-IP send port.
+    /// A cab sharing LanIp (single IP) sends from 49000 / 48001+, so it is never dropped here.</summary>
+    public bool IsOwnEcho(IPEndPoint from) =>
+        from.Address.Equals(_o.LanIp) && (from.Port == SessionPort || (SendPort != 0 && from.Port == SendPort));
+
+    /// <summary>Single IP: the local port discovery replies and announces go out from (0 = not single IP).</summary>
+    public ushort SendPort { get; private set; }
 
     private async Task OnDiscovery(DiscoveryPacket announce, byte[] data)
     {
@@ -494,6 +530,7 @@ public sealed class RelayNode : IAsyncDisposable
                     _o.Info($"cab {from.Address} restarted on a new session port; its old link is gone");
                 }
                 cab = new RelayCab { Link = new CabLink(from), Local = NewLocalApp() };
+                AttachDeferredSink(cab);
                 _cabs[from.ToString()] = cab;
             }
 
@@ -505,6 +542,7 @@ public sealed class RelayNode : IAsyncDisposable
                 _byKey.Remove(cab.Key);
                 cab.Up = false;
                 cab.Local = NewLocalApp();
+                AttachDeferredSink(cab);
                 cab.Last.Clear();
                 cab.Refused = false; cab.RefusedWhy = null; cab.Retrying = false;
                 _o.Info($"{from.Address} is reconnecting");
@@ -602,7 +640,7 @@ public sealed class RelayNode : IAsyncDisposable
 
     private LmApplication NewLocalApp() => new(_o.LanIp, 48000, serial: _o.Serial,
         // Null settings would otherwise turn the mesh on just because a tracking hub is attached (test convention).
-        bootSettings: _o.LmSettings ?? new LmBootSettings { PeerSync = false }, terminals: _localTerminals)
+        bootSettings: _o.LmSettings ?? new LmBootSettings(), terminals: _localTerminals)
     {
         AnnounceAfterBoot = _o.PeerSyncAfterBoot && LmBootSettings.PeerSyncFor(_o.LmSettings),
     };
@@ -616,7 +654,7 @@ public sealed class RelayNode : IAsyncDisposable
         var sends = new List<byte[]>();
         Interlocked.Increment(ref LocalAnswers);
         var outs = cab.Local.Handle(kind, payload, out _, out var ulgId);
-        if (kind == 2) NoteLocal(cab, payload, ulgId, outs);
+        if (kind == 2) NoteLocal(cab, payload, ulgId, outs, cab.Local.LastDeferred);
         else if (kind == 0) NoteMesh(cab, kind, payload, outs);
         foreach (var o in outs)
         {
@@ -625,6 +663,34 @@ public sealed class RelayNode : IAsyncDisposable
             else sends.AddRange(cab.Link.Enqueue(o.Kind, o.Payload, Now));
         }
         return sends;
+    }
+
+    /// <summary>[2026-12-02] ULG 13 from several cabs inside one short window is decided in seat order (the official LM's
+    /// tick: the lower seat opens the team). The built-in LM holds each request for the window and hands the answers here
+    /// when it is decided: to this cab, and the ToOthers ones to the other local cabs, as <see cref="AnswerLocally"/> does.</summary>
+    private void AttachDeferredSink(RelayCab cab)
+    {
+        var app = cab.Local;
+        app.DeferredSink = outs => DeliverDeferred(cab, app, outs);
+    }
+
+    private void DeliverDeferred(RelayCab cab, LmApplication app, IReadOnlyList<LmOutbound> outs)
+    {
+        var sends = new List<byte[]>();
+        lock (_lock)
+        {
+            if (!ReferenceEquals(cab.Local, app) || !cab.Link.IsEstablished) return; // the cab reconnected or left meanwhile
+            var tag = CabTag(cab); var seat = SeatFor(cab.Link.Peer);
+            foreach (var o in outs) _journal?.ToCab(tag, seat, o.Kind, o.Payload, o.ToOthers);
+            foreach (var o in outs)
+            {
+                if (o.ToOthers) { RelayToLocalCabs(cab, o); continue; }
+                if (o.DelayMs > 0) { var c = cab; var oo = o; _ = Task.Run(async () => { await Task.Delay(oo.DelayMs); await EnqueueAndSend(c, oo.Kind, oo.Payload); }); }
+                else sends.AddRange(cab.Link.Enqueue(o.Kind, o.Payload, Now));
+            }
+        }
+        var peer = cab.Link.Peer;
+        _ = Task.Run(async () => { foreach (var d in sends) await SendUdp(d, peer); });
     }
 
     private static string CabTag(RelayCab cab) => "port " + cab.Link.Peer.Port;
@@ -640,10 +706,10 @@ public sealed class RelayNode : IAsyncDisposable
 
     /// <summary>Journal one locally answered cab message and its answers; warn once per cab and id when there was none
     /// (call under _lock).</summary>
-    private void NoteLocal(RelayCab cab, byte[] payload, ushort ulgId, IReadOnlyList<LmOutbound> outs)
+    private void NoteLocal(RelayCab cab, byte[] payload, ushort ulgId, IReadOnlyList<LmOutbound> outs, bool deferred = false)
     {
         if (!LmTrafficJournal.TryUlg(payload, out var id, out var flag)) return;
-        var answered = outs.Count > 0 || id == Exvs2LmStandin.Ulg.UlgIds.NoticeTournamentState;
+        var answered = outs.Count > 0 || deferred || id == Exvs2LmStandin.Ulg.UlgIds.NoticeTournamentState;
         var tag = CabTag(cab); var seat = SeatFor(cab.Link.Peer);
         var written = _journal?.FromCab(tag, seat, 2, payload, answered ? null : "unanswered") ?? false;
         if (written || id != Exvs2LmStandin.Ulg.UlgIds.Keepalive)

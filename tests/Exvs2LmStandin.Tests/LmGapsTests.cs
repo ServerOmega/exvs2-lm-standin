@@ -71,7 +71,10 @@ public class LmGapsTests
     [InlineData(29, 1104, 0u)]
     public void Live_calls_get_a_31_return(ushort id, int len, uint plus12)
     {
-        var ret = Assert.Single(New().OnUlg(Call(id, len)));
+        var outs = New().OnUlg(Call(id, len));
+        // 12-02: with the live monitor on (default) a 27 also gets the id 28 to this cab and every other cab, before its 31
+        Assert.Equal(id == 27 ? 2 : 0, outs.Count(o => Id(o.Payload) == 28));
+        var ret = Assert.Single(outs, o => Id(o.Payload) == 31);
         Assert.False(ret.ToOthers);
         Assert.Equal(31, Id(ret.Payload));
         Assert.Equal(1, Flag(ret.Payload));

@@ -220,7 +220,7 @@ var handler = new MinimalUlgHandler();
 string? lmSerial = null;
 if (serialFile is not null && File.Exists(serialFile)) lmSerial = File.ReadAllText(serialFile).Trim();
 var responder = new LmBootResponder(listen, sessionPort, lmSerial) { BootSettings = cfg.LmSettings is { IsEmpty: false } bs ? bs : null };
-// [2026-11-24] Peer sync (lmSettings.peerSync, default off since 2026-11-25): live 9r, ctl 13 peer list, clock mesh.
+// [2026-11-24] Peer sync (lmSettings.peerSync, default on since 2026-12-04): live 9r, ctl 13 peer list, clock mesh.
 // A tracking list is always shared so a joining cab can be sent id 3 for the cabs already here even when the mesh
 // is off (live 2026-11-25 15:13 PT: only later cabs showed up on the in-store team list). One responder per cab.
 var peerTerminals = new LmTerminalHub();
@@ -228,7 +228,7 @@ var mesh = LmBootSettings.PeerSyncFor(cfg.LmSettings);
 var lanMatching = mesh && LmBootSettings.LanMatchingFor(cfg.LmSettings);
 LmBootResponder ResponderFor(LinkState l) => l.Responder ??= new LmBootResponder(listen, sessionPort, lmSerial)
 {
-    BootSettings = responder.BootSettings, Notice15DelayMs = responder.Notice15DelayMs, Terminals = peerTerminals, PeerSync = mesh, LanMatching = lanMatching,
+    BootSettings = responder.BootSettings, Notice15DelayMs = responder.Notice15DelayMs, Terminals = peerTerminals, PeerSync = mesh, LanMatching = lanMatching, LiveMonitor = LmBootSettings.LiveMonitorFor(cfg.LmSettings),
 };
 foreach (var l in (cfg.LmSettings ?? new LmBootSettings()).Describe()) log.Always("  lm setting  : " + l);
 if (cfg.LmSettings?.Raw is { Count: > 0 }) log.Warn("lmSettings.raw writes UNVERIFIED bytes into the boot info; cabs may misbehave");
@@ -560,7 +560,10 @@ async Task ReceiveLoop(ushort localPort, UdpClient s)
 
         var data = r.Buffer;
         var from = r.RemoteEndPoint;
-        if (from.Address.Equals(listen))
+        // Self echo = our own LM announce or anything from our own session port. A cab on this PC that shares the
+        // LM address (single IP) sends from the same IP, so the IP alone is not enough.
+        if (from.Address.Equals(listen) && (from.Port == sessionPort
+            || (DiscoveryPacket.TryParse(data, out var selfAnn) && selfAnn.IsLm && selfAnn.Address.Equals(listen))))
         {
             Interlocked.Increment(ref selfEchoes);
             if (Interlocked.Increment(ref selfLogged) <= 20)
