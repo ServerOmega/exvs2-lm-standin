@@ -401,18 +401,20 @@ public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper out
     internal static (int Id, int Flag) Id(CabMessage m) =>
         m.Payload.Length >= 8 ? (BinaryPrimitives.ReadUInt16LittleEndian(m.Payload.AsSpan(4)), BinaryPrimitives.ReadUInt16LittleEndian(m.Payload.AsSpan(6))) : (-1, -1);
 
-    private static async Task<(HubServer Hub, RelayNode Relay, List<string> Log)> Start(int injectRtt, string? relayToken = null, bool fallback = true, int? hubPort = null)
+    private static async Task<(HubServer Hub, RelayNode Relay, List<string> Log)> Start(int injectRtt, string? relayToken = null, bool fallback = true, int? hubPort = null, bool peerSync = true)
     {
+        var lmSet = peerSync ? null : new Exvs2LmStandin.Lm.LmBootSettings { PeerSync = false };
         var log = new List<string>();
         void L(string s) { lock (log) log.Add(s); }
         var token = TunnelCrypto.TokenBytes(TokenText);
-        var hub = new HubServer(new HubOptions { Listen = new IPEndPoint(IPAddress.Loopback, 0), TokenFor = id => id == "test-shop" ? token : null, Info = L, Debug = L });
+        var hub = new HubServer(new HubOptions { Listen = new IPEndPoint(IPAddress.Loopback, 0), TokenFor = id => id == "test-shop" ? token : null, Info = L, Debug = L,
+            Catalog = lmSet is null ? LmCatalog.Single() : new LmCatalog(new[] { new LmDefinition { Id = "main", Name = "Main", LmSettings = lmSet } }) });
         hub.Start();
         var relay = new RelayNode(new RelayOptions
         {
             LanIp = RelayLan, HubHost = "127.0.0.1", HubPort = hubPort ?? hub.Port, RelayId = "test-shop",
             Token = TunnelCrypto.TokenBytes(relayToken ?? TokenText), SessionPort = 0, Discovery = false,
-            InjectRttMs = injectRtt, LocalFallback = fallback, Info = L, Warn = L, Debug = L,
+            InjectRttMs = injectRtt, LocalFallback = fallback, LmSettings = lmSet, Info = L, Warn = L, Debug = L,
         });
         relay.Start();
         if (hubPort is null && relayToken is null)
@@ -439,7 +441,7 @@ public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper out
     {
         var ev = Fixture();
         Ev Cab(int s) => ev.Single(e => e.Dir == "cab" && e.Seq == s);
-        var (hub, relay, log) = await Start(rtt);
+        var (hub, relay, log) = await Start(rtt, peerSync: false); // the captured sequence is the one-cab template (mesh off)
         await using var _h = hub; await using var _r = relay;
         await using var cab = new SimCab(new IPEndPoint(RelayLan, relay.SessionPort));
         await cab.ConnectAsync();
@@ -528,9 +530,10 @@ public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper out
         Assert.Equal((4, 0), Id(gotB[before].M));                               // relayed to b by the hub
     }
 
-    private static RelayNode LocalOnly(List<string> log) => new(new RelayOptions
+    private static RelayNode LocalOnly(List<string> log, bool peerSync = true) => new(new RelayOptions
     {
         LanIp = RelayLan, HubHost = "", RelayId = "local-test", SessionPort = 0, Discovery = false,
+        LmSettings = peerSync ? null : new Exvs2LmStandin.Lm.LmBootSettings { PeerSync = false },
         Info = s => { lock (log) log.Add(s); }, Warn = s => { lock (log) log.Add(s); }, Debug = _ => { },
     });
 
@@ -541,7 +544,7 @@ public partial class RelayEndToEndTests(Xunit.Abstractions.ITestOutputHelper out
     {
         var ev = Fixture();
         var log = new List<string>();
-        await using var relay = LocalOnly(log);
+        await using var relay = LocalOnly(log, peerSync: false);
         relay.Start();
         await using var a = new SimCab(new IPEndPoint(RelayLan, relay.SessionPort));
         await using var b = new SimCab(new IPEndPoint(RelayLan, relay.SessionPort));
