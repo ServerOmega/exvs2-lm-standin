@@ -65,6 +65,10 @@ public sealed class LmTrafficJournal : IDisposable
         if (id == 8)
         {
             state = payload.Length > 28 ? payload[28] : -1;
+            // [2026-12-05] The values of a leave message (type 5): a1 != 0 resets the seat and a2 = 0 makes every cab wipe the
+            // name. Plain numbers (seat flag, a1, a2), so a blank-name report can be matched to the message that caused it.
+            if (state == 5 && note is null && payload.Length >= 44)
+                note = $"leave values {System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(32))} {System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(36))} {System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(40))}";
             lock (_gate)
             {
                 var changed = !_lastState.TryGetValue(cab, out var was) || was != state;

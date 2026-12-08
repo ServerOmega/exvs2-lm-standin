@@ -633,7 +633,8 @@ public sealed class RelayNode : IAsyncDisposable
                     cab.Local.Observe(m.Kind, m.Payload);
                     if (cab.Unanswered.Count < 64) cab.Unanswered.Add((m.Kind, m.Payload));
                     _journal?.FromCab(CabTag(cab), SeatFor(cab.Link.Peer), m.Kind, m.Payload, "to hub");
-                    toHub.Add(TunnelMessage.App(cab.Key, m.Kind, m.Payload));
+                    // [2026-12-05] The hub's LM wipes the name on a leave (a2 = 0); with the setting on it is told to keep it.
+                    toHub.Add(TunnelMessage.App(cab.Key, m.Kind, m.Kind == 2 && LmBootSettings.KeepNamesOnLeaveFor(_o.LmSettings) ? LmBootResponder.KeepNameOnLeave(m.Payload) : m.Payload));
                     continue;
                 }
                 if (_o.LocalFallback || cab.Refused)

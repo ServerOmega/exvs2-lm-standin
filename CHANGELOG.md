@@ -9,6 +9,17 @@
   `29/replay_store` that lists only that file. No hub or matchmaking. Does not skip the game's Replay
   menu. Merged onto the Client's pinned stand-in (6c4f3ec).
 
+- **Names no longer go blank after a loss in free play that never ends (2026-12-05).** When a player loses, or a match
+  drops, the cab sends ULG 8 type 5 with a1 = 1 (loss) or 2 (dropped match) and a2 = 0. The official LM spreads id 4 code 10
+  with those values and every cab, the sender included, wipes that seat's name block. With the Client's hook patch that
+  keeps free play going, the cab never returns to card entry, so the player went on with a blank name (winners send
+  (0, 0, 0) and kept theirs; a time rental sends (0, 0, 0) or a2 = 1, so it was never affected). New
+  `lmSettings.keepNamesOnLeave` (default OFF, like the official LM; `--lm-keep-names on|off`; settings menu page L): the
+  stand-in sends a2 = 1 for that message, the value the official LM spreads when a rental goes on, so the seat is reset
+  and the name stays. The relay also applies it to what it forwards to a hub's LM. The Client turns it on by itself when a
+  game folder's hook has FreePlayNoEnd or FreePlayNoLimit on. The traffic journal now notes the three values of a leave
+  message ("leave values seat a1 a2"). Not run on a cab yet.
+
 - **Team Up and live-monitor parity with the official LM (EXV-43, 2026-12-02 captures).** (1) Same-tick ULG 13
   requests are decided in seat order: the official LM answered seats 2 and 3, who named each other 11 ms apart (seat 3
   first), in one tick and made the lower seat the team opener. The relay node now holds a ULG 13 for 30 ms (from the
@@ -239,6 +250,6 @@ First public prototype.
 - `standin.json` config with command-line overrides, validation and `"listen": "auto"`.
 - Interactive console: readable event lines, `status`, `cabs`, `log`, `loglevel`, `reload`, `clear`, `quit`.
 - `--headless` mode; log levels, optional raw packet logging, log rotation.
-- Tested with 4 cabs through the LA matchmaker (cards, a full match, results).
+- Tested with 4 cabs through a test matchmaker (cards, a full match, results).
 
 Known gaps: replays (ULG 24/25/26) are not answered; LM settings are a fixed template; 16 seats max.

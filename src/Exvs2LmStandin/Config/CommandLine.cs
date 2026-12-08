@@ -22,7 +22,7 @@ public static class CommandLine
         ["logDir"] = new[] { "--log-dir", "--log" }, ["logLevel"] = new[] { "--log-level" }, ["rawPackets"] = new[] { "--raw", "--no-raw" },
         ["logMaxSizeMb"] = new[] { "--log-max-mb" }, ["logMaxFiles"] = new[] { "--log-max-files" }, ["headless"] = new[] { "--headless", "--interactive" },
         ["consoleColors"] = new[] { "--no-color", "--no-colors" }, ["verbose"] = new[] { "--verbose", "--details" },
-        ["lmSettings"] = new[] { "--lm-total-connections", "--lm-connection-num", "--lm-battle-mode", "--lm-cpu-mode", "--lm-training-mode", "--lm-free-play", "--lm-time-rental", "--lm-peer-sync", "--lan-matching", "--lm-live-monitor" },
+        ["lmSettings"] = new[] { "--lm-total-connections", "--lm-connection-num", "--lm-battle-mode", "--lm-cpu-mode", "--lm-training-mode", "--lm-free-play", "--lm-time-rental", "--lm-peer-sync", "--lan-matching", "--lm-live-monitor", "--lm-keep-names" },
     };
 
     /// <summary>True when <paramref name="args"/> sets <paramref name="key"/>.</summary>
@@ -98,6 +98,7 @@ public static class CommandLine
                 case "--lm-peer-sync": if (OnOff() is bool ps) (c.LmSettings ??= new()).PeerSync = ps; break;
                 case "--lan-matching": if (OnOff() is bool lan) (c.LmSettings ??= new()).LanMatching = lan; break;
                 case "--lm-live-monitor": if (OnOff() is bool lmon) (c.LmSettings ??= new()).LiveMonitor = lmon; break;
+                case "--lm-keep-names": if (OnOff() is bool lkn) (c.LmSettings ??= new()).KeepNamesOnLeave = lkn; break;
                 case "--no-respond": c.Respond = false; break;
                 case "--no-session-request": c.SessionRequestOnHello = false; break;
                 case "--session-request-on-hello": c.SessionRequestOnHello = true; break;
@@ -145,6 +146,7 @@ public static class CommandLine
                                    terminal table, cab-left notice, clock mesh (default on; "lmSettings.peerSync"). Off sends the one-cab replies
           --lan-matching on|off    EXPERIMENTAL, reserved for in-store (LAN) matching; no effect yet, the clock mesh comes with peer sync (default off; "lmSettings.lanMatching").
           --lm-live-monitor on|off Answer the cab's live-monitor check (ULG 27) with the id 28 broadcast like the official LM (default on; "lmSettings.liveMonitor").
+          --lm-keep-names on|off   Keep a player's name when a cab leaves its seat but plays on (free play that never ends: after a loss or a dropped match). Default off, like the official LM ("lmSettings.keepNamesOnLeave").
                                    Use with --lm-battle-mode 1-6
         Advanced: --tick-ms N, --no-respond, --session-request-on-hello, --periodic-control
         Command-line options override standin.json.

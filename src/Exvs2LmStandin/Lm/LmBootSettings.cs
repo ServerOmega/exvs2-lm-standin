@@ -42,6 +42,15 @@ public sealed class LmBootSettings
     /// Null/true = on (default since 2026-12-02); false = off, which is how the stand-in behaved before.</summary>
     public bool? LiveMonitor { get; set; }
 
+    /// <summary>[2026-12-05] Keep a player's name and card data when the cab leaves its seat but plays on. In free play with
+    /// the hook's "free play never ends" patch, a loss (and a dropped match) makes the game send ULG 8 type 5 with values
+    /// (seat, 1 or 2, 0); the official LM then spreads id 4 code 10 with a2 = 0 and every cab, the sender included, wipes
+    /// that seat's name block (cab handler 0x14072a9a0). The patched game never returns to card entry, so the player
+    /// kept playing with a blank name. On = the stand-in changes that a2 to 1 (the value the official LM spreads for a
+    /// rental that goes on), so the seat is reset but the name stays. Null/false = off (the official LM's behavior; the
+    /// Client turns it on when a cab folder's hook has FreePlayNoEnd on).</summary>
+    public bool? KeepNamesOnLeave { get; set; }
+
     [JsonIgnore] public bool PeerSyncOn => PeerSync != false;
     [JsonIgnore] public bool LanMatchingOn => LanMatching == true && PeerSyncOn;
 
@@ -49,6 +58,7 @@ public sealed class LmBootSettings
     public static bool PeerSyncFor(LmBootSettings? s) => s?.PeerSync != false;
     public static bool LanMatchingFor(LmBootSettings? s) => s?.LanMatchingOn ?? false;
     public static bool LiveMonitorFor(LmBootSettings? s) => s?.LiveMonitor != false;
+    public static bool KeepNamesOnLeaveFor(LmBootSettings? s) => s?.KeepNamesOnLeave == true;
 
     // ---------- wire layout (docs/PROTOCOL.md §5) ----------
     /// <summary>settingFile[0] starts here in 10r; records are 156 B (settingFile[n] at 28 + 156n).</summary>
@@ -86,7 +96,7 @@ public sealed class LmBootSettings
         TotalConnectionNum is null
         && (Groups is null || Groups.All(g => g is null || g.IsEmpty))
         && (Raw is null || Raw.Count == 0)
-        && PeerSync is null && LanMatching is null && LiveMonitor is null;
+        && PeerSync is null && LanMatching is null && LiveMonitor is null && KeepNamesOnLeave is null;
 
     public LmBootSettings Clone() => new()
     {
@@ -94,6 +104,7 @@ public sealed class LmBootSettings
         PeerSync = PeerSync,
         LanMatching = LanMatching,
         LiveMonitor = LiveMonitor,
+        KeepNamesOnLeave = KeepNamesOnLeave,
         Groups = Groups?.Select(g => g?.Clone()).ToList(),
         Raw = Raw?.Select(r => r with { }).ToList(),
     };
@@ -187,6 +198,7 @@ public sealed class LmBootSettings
         yield return $"peerSync {(PeerSyncOn ? "on" : "off")}{(PeerSync is null ? "" : " (set)")}";
         yield return $"lanMatching {(LanMatchingOn ? "on (EXPERIMENTAL)" : "off")}{(LanMatching is null ? "" : " (set)")}{(LanMatching == true && !PeerSyncOn ? " (needs peerSync)" : "")}";
         yield return $"liveMonitor {(LiveMonitor == false ? "off" : "on")}{(LiveMonitor is null ? "" : " (set)")}";
+        yield return $"keepNamesOnLeave {(KeepNamesOnLeave == true ? "on" : "off")}{(KeepNamesOnLeave is null ? "" : " (set)")}";
     }
 
     /// <summary>One line for the console/log: "template (unchanged)" or the changed fields.</summary>
@@ -196,6 +208,7 @@ public sealed class LmBootSettings
         if (PeerSync is bool ps) parts.Add($"peerSync={(ps ? "on" : "off")}");
         if (LanMatching is bool lan) parts.Add($"lanMatching={(lan ? "on" : "off")}");
         if (LiveMonitor is bool lm) parts.Add($"liveMonitor={(lm ? "on" : "off")}");
+        if (KeepNamesOnLeave is bool kn) parts.Add($"keepNamesOnLeave={(kn ? "on" : "off")}");
         return parts.Count == 0 ? "template (unchanged)" : string.Join(", ", parts);
     }
 }

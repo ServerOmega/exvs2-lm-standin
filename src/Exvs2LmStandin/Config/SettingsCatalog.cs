@@ -164,6 +164,11 @@ public static class SettingsCatalog
             Get = c => OnOff(Exvs2LmStandin.Lm.LmBootSettings.LiveMonitorFor(c.LmSettings)),
             Set = (c, v) => Bool(v, b => { c.LmSettings ??= new(); c.LmSettings.LiveMonitor = b ? null : false; TidyLm(c); }),
             FileValue = c => c.LmSettings },
+        new() { Key = "lmSettings", Label = "LM: keep names", Page = SettingPage.Lm, Live = false, Choices = new[] { "off", "on" },
+            Help = "off = official LM (a loss wipes the name). on = for endless free play: the name stays. Restart.",
+            Get = c => OnOff(Exvs2LmStandin.Lm.LmBootSettings.KeepNamesOnLeaveFor(c.LmSettings)),
+            Set = (c, v) => Bool(v, b => { c.LmSettings ??= new(); c.LmSettings.KeepNamesOnLeave = b ? true : null; TidyLm(c); }),
+            FileValue = c => c.LmSettings },
     };
 
     public static IReadOnlyList<SettingDef> Page(SettingPage p) => Everything.Where(s => s.Page == p).ToList();

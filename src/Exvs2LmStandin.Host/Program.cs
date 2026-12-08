@@ -231,6 +231,7 @@ var lanMatching = mesh && LmBootSettings.LanMatchingFor(cfg.LmSettings);
 LmBootResponder ResponderFor(LinkState l) => l.Responder ??= new LmBootResponder(listen, sessionPort, lmSerial)
 {
     BootSettings = responder.BootSettings, Notice15DelayMs = responder.Notice15DelayMs, Terminals = peerTerminals, PeerSync = mesh, LanMatching = lanMatching, LiveMonitor = LmBootSettings.LiveMonitorFor(cfg.LmSettings),
+    KeepNamesOnLeave = LmBootSettings.KeepNamesOnLeaveFor(cfg.LmSettings),
 };
 foreach (var l in (cfg.LmSettings ?? new LmBootSettings()).Describe()) log.Always("  lm setting  : " + l);
 if (cfg.LmSettings?.Raw is { Count: > 0 }) log.Warn("lmSettings.raw writes UNVERIFIED bytes into the boot info; cabs may misbehave");

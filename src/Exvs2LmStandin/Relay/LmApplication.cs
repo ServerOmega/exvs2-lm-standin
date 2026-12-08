@@ -34,6 +34,7 @@ public sealed class LmApplication
             PeerSync = bootSettings is null ? terminals is not null : LmBootSettings.PeerSyncFor(bootSettings),
             LanMatching = terminals is not null && LmBootSettings.LanMatchingFor(bootSettings),
             LiveMonitor = LmBootSettings.LiveMonitorFor(bootSettings),
+            KeepNamesOnLeave = LmBootSettings.KeepNamesOnLeaveFor(bootSettings),
         };
 
     /// <summary>A shared terminal list used even when the peer-sync mesh is off (id 3 snapshots for a joining cab).</summary>

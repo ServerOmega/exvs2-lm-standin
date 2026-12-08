@@ -33,23 +33,23 @@ public class CardSigninTests
         using var other = CardSignin.NewKey();
         using var card = CardSignin.CardKey(Owner(1));
         var id = CardSignin.PassId(CardSignin.PublicKey(card));
-        ECDsa? Trust(string iss) => iss == "la" ? issuer : null;
-        var pass = CardSignin.IssuePass(issuer, "la", id, T0, TimeSpan.FromMinutes(15));
+        ECDsa? Trust(string iss) => iss == "srv-a" ? issuer : null;
+        var pass = CardSignin.IssuePass(issuer, "srv-a", id, T0, TimeSpan.FromMinutes(15));
 
         Assert.Equal(id, CardSignin.VerifyPass(pass, Trust, T0.AddMinutes(1), out _)!.Card);
-        // Forged: same claims signed with a key the hub doesn't trust for "la".
-        var forged = CardSignin.IssuePass(other, "la", id, T0, TimeSpan.FromMinutes(15));
+        // Forged: same claims signed with a key the hub doesn't trust for "srv-a".
+        var forged = CardSignin.IssuePass(other, "srv-a", id, T0, TimeSpan.FromMinutes(15));
         Assert.Null(CardSignin.VerifyPass(forged, Trust, T0, out var e1)); Assert.Contains("signature", e1);
         // Tampered claims (swap in another card id) keep the old signature.
         var otherId = CardSignin.PassId(CardSignin.PublicKey(other));
-        var tampered = CardSignin.IssuePass(issuer, "la", otherId, T0, TimeSpan.FromMinutes(15)).Split('.')[0] + "." + pass.Split('.')[1];
+        var tampered = CardSignin.IssuePass(issuer, "srv-a", otherId, T0, TimeSpan.FromMinutes(15)).Split('.')[0] + "." + pass.Split('.')[1];
         Assert.Null(CardSignin.VerifyPass(tampered, Trust, T0, out _));
         // Issuer the hub doesn't know.
-        Assert.Null(CardSignin.VerifyPass(CardSignin.IssuePass(other, "paris", id, T0, TimeSpan.FromMinutes(15)), Trust, T0, out var e2)); Assert.Contains("trust", e2);
+        Assert.Null(CardSignin.VerifyPass(CardSignin.IssuePass(other, "hub-b", id, T0, TimeSpan.FromMinutes(15)), Trust, T0, out var e2)); Assert.Contains("trust", e2);
         // Expired, from the future, too long.
         Assert.Null(CardSignin.VerifyPass(pass, Trust, T0.AddMinutes(16), out var e3)); Assert.Contains("expired", e3);
-        Assert.Null(CardSignin.VerifyPass(CardSignin.IssuePass(issuer, "la", id, T0.AddHours(1), TimeSpan.FromMinutes(5)), Trust, T0, out var e4)); Assert.Contains("future", e4);
-        Assert.Null(CardSignin.VerifyPass(CardSignin.IssuePass(issuer, "la", id, T0, TimeSpan.FromDays(2)), Trust, T0, out _));
+        Assert.Null(CardSignin.VerifyPass(CardSignin.IssuePass(issuer, "srv-a", id, T0.AddHours(1), TimeSpan.FromMinutes(5)), Trust, T0, out var e4)); Assert.Contains("future", e4);
+        Assert.Null(CardSignin.VerifyPass(CardSignin.IssuePass(issuer, "srv-a", id, T0, TimeSpan.FromDays(2)), Trust, T0, out _));
         Assert.Null(CardSignin.VerifyPass("junk", Trust, T0, out _));
         Assert.Null(CardSignin.VerifyPass(pass + "." + pass, Trust, T0, out _));
     }
@@ -87,7 +87,7 @@ public class CardSigninTests
         public required ECDsa HubKey;
         public readonly List<string> Log = new();
         public string HubPin => CardSignin.Fingerprint(CardSignin.PublicKey(HubKey));
-        public CardCredential Cred(int owner, ECDsa? issuer = null, string iss = "la", DateTimeOffset? at = null, int? passFor = null, string? pin = null)
+        public CardCredential Cred(int owner, ECDsa? issuer = null, string iss = "srv-a", DateTimeOffset? at = null, int? passFor = null, string? pin = null)
         {
             var card = CardSignin.CardKey(Owner(owner));
             using var forKey = CardSignin.CardKey(Owner(passFor ?? owner));
@@ -112,7 +112,7 @@ public class CardSigninTests
             TokenFor = id => token,
             Card = cardOn ? new CardSigninOptions
             {
-                HubKey = hubKey, IssuerKey = iss => iss == "la" ? issuer : null, MaxCabsPerCard = maxCabsPerCard, MaxCardsPerIp = maxPerIp,
+                HubKey = hubKey, IssuerKey = iss => iss == "srv-a" ? issuer : null, MaxCabsPerCard = maxCabsPerCard, MaxCardsPerIp = maxPerIp,
                 HandshakesPerIpPerMinute = shakes, BannedCards = banned ?? new HashSet<string>(),
             } : null,
             Info = L, Debug = L,
@@ -140,7 +140,7 @@ public class CardSigninTests
         await using var r = Start(banned: new HashSet<string> { CardSignin.PassId(CardSignin.PublicKey(CardSignin.CardKey(Owner(9)))) });
         var e1 = await Assert.ThrowsAsync<TunnelAuthException>(() => List(r, r.Cred(1, issuer: rogue)));
         Assert.Contains("signature", e1.Message);
-        var e2 = await Assert.ThrowsAsync<TunnelAuthException>(() => List(r, r.Cred(1, iss: "paris", issuer: rogue)));
+        var e2 = await Assert.ThrowsAsync<TunnelAuthException>(() => List(r, r.Cred(1, iss: "hub-b", issuer: rogue)));
         Assert.Contains("trust", e2.Message);
         var e3 = await Assert.ThrowsAsync<TunnelAuthException>(() => List(r, r.Cred(1, at: DateTimeOffset.UtcNow.AddMinutes(-30))));
         Assert.Contains("expired", e3.Message);

@@ -302,6 +302,24 @@ public sealed class LmBootResponder
     /// stand-in is meant to match it, but no cab has been run against it yet.</summary>
     public bool LiveMonitor { get; set; } = true;
 
+    /// <summary>[2026-12-05] See <see cref="LmBootSettings.KeepNamesOnLeave"/>. Off by default (the official LM's behavior).</summary>
+    public bool KeepNamesOnLeave { get; set; }
+
+    /// <summary>[2026-12-05] True for a ULG 8 leave message (type 5) that resets the seat (a1 != 0) and wipes the name (a2 = 0).</summary>
+    public static bool WantsKeptName(byte[] p) =>
+        p.Length >= 44 && R32(p, 28) == 5 && R32(p, 36) != 0 && R32(p, 40) == 0
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(4)) == 8;
+
+    /// <summary>[2026-12-05] The same message with a2 = 1 (a copy), or <paramref name="p"/> itself when it is not such a leave
+    /// message. The relay applies it to what it forwards to a hub's LM, so a hub keeps the name too.</summary>
+    public static byte[] KeepNameOnLeave(byte[] p)
+    {
+        if (!WantsKeptName(p)) return p;
+        var c = (byte[])p.Clone();
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(c.AsSpan(40), 1);
+        return c;
+    }
+
     public IReadOnlyList<LmOutbound> OnUlg(byte[] p, bool allowDefer = true)
     {
         _deferred = false;
@@ -398,7 +416,13 @@ public sealed class LmBootResponder
                 Mesh?.SetState(CabId, state);
                 var ack = Return31(p);
                 var term = R32(p, 24) != 0 ? R32(p, 24) : CabId;
-                var spread = Local.SimpleMessage(term, R32(p, 28), R32(p, 32), R32(p, 36), R32(p, 40));
+                // [2026-12-05] Type 5 with a seat reset (a1 != 0) and a2 = 0 makes every cab wipe that seat's name block. With the
+                // hook's free-play-never-ends patch the loser (a1 = 1) or a dropped match (a1 = 2) plays on without a card
+                // entry, so it kept a blank name. a2 = 1 is what the official LM spreads when the rental goes on: the seat is
+                // reset and the name stays.
+                var a2 = R32(p, 40);
+                if (KeepNamesOnLeave && WantsKeptName(p)) a2 = 1;
+                var spread = Local.SimpleMessage(term, R32(p, 28), R32(p, 32), R32(p, 36), a2);
                 if (spread is null) return new[] { new LmOutbound(2, ack, $"ulg-reply id=31 flag=1 (state {state}: no spread)") };
                 var r = Spread4(spread);
                 return new[]

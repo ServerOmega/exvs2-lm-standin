@@ -19,8 +19,8 @@ filled in at runtime.
 
 ## Status
 
-**Prototype.** v0.1.0-pre was tested on 2026-11-17 with **4 cabs** on one stand-in through the
-LA matchmaker: boot, card insert on every cab, matchmaking, a full match and the results screen.
+**Prototype.** v0.1.0-pre was tested on 2026-11-17 with **4 cabs** on one stand-in through a
+test matchmaker: boot, card insert on every cab, matchmaking, a full match and the results screen.
 The test menu's "Exit & Save" works. It has not had a long multi-hour session or a wide tester
 run yet, so expect rough edges and keep the real LM around as a fallback.
 
@@ -285,13 +285,16 @@ Two more keys inside `lmSettings` (they send no settings bytes; restart to chang
                          // The mesh black-screened cabs 2-4 on 2026-11-25 before the clock mesh was included.
   "lanMatching": false,  // EXPERIMENTAL, default off, no effect yet: reserved for in-store (LAN) matching. Its clock
                          // mesh moved into peerSync. Room formation is not built (never captured)
+  "keepNamesOnLeave": false, // default off (the official LM's behavior). On = a loss or a dropped match in free play that
+                         // never ends (the Client's hook patch) resets the seat but keeps the player's name: the stand-in
+                         // sends a2 = 1 in the leave spread (id 4 code 10) instead of 0. The Client turns it on by itself.
   "liveMonitor": true    // default on (since 2026-12-02). Answers a cab's live-monitor check (ULG 27) with the id 28
                          // broadcast to every cab, like the official LM. false = the old behaviour (the return only).
                          // Not run on real cabs yet.
 }
 ```
 
-Command line: `--lm-peer-sync on|off`, `--lan-matching on|off`, `--lm-live-monitor on|off` (stand-in and relay); settings menu page L.
+Command line: `--lm-peer-sync on|off`, `--lan-matching on|off`, `--lm-live-monitor on|off`, `--lm-keep-names on|off` (stand-in and relay); settings menu page L.
 `"peerSync": false` gives exactly the old answers. Details: docs/PROTOCOL.md §3c.
 
 Disk use for logs is capped at about `logMaxSizeMb × logMaxFiles` (200 MB with the defaults).

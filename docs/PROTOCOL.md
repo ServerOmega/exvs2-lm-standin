@@ -245,6 +245,14 @@ captures. The table above (2c) is superseded; the code is `LmLocalGroup`.
   +48 = the 27's +48 (port), +52 2, then two entries for the LM (+60 and +88: 0x0a, LM last octet, 0, 2; +76 / +104 the
   LM session port; +80 2, +108 0), +116 0x7fffffff; +12 and +120/+124 are stack leftovers. Sent by
   default since 2026-12-02 (`lmSettings.liveMonitor`, false = off, the old behaviour); no cab has been run against it yet.
+- Leave (ULG 8 type 5, `a0 a1 a2` at +32/+36/+40) and names (2026-12-05). The cab builds it after a match: a loser in free play (or a
+  one-credit play) sends `(0, 1, 0)`, a dropped match `(0, 2, 0)`, a winner `(0, 0, 0)`; a time rental sends `(0, 0, 0)`, or
+  `(0, 2, 1)` for a dropped match. The LM spreads id 4 code 10 `(a0, a1, a2)` to every cab including the sender; the cab's
+  handler (0x14072a9a0) resets the seat's store entry when a1 != 0 and, when a2 == 0, also zeroes the name block and prepare
+  data. The game still plays on in free play when the hook's FreePlayNoEnd / FreePlayNoLimit keep it going, and it does not read
+  the card again, so the name stayed blank. `lmSettings.keepNamesOnLeave` (default false) sends a2 = 1 in that case (a1 != 0,
+  a2 == 0 only); the seat is reset as before (entry state 0, a later prepare is accepted) and a card-out (type 0) still clears
+  the name and chip. Never run on a cab yet.
 - Id 4 words the official LM leaves unset (12-02 captures): code 6 has 0 at +36 (not the LM id), and codes 0, 1, 2 and 6
   carry a nonzero +40 word that is the same in every message of one LM process (different between processes). The
   stand-in sends one random nonzero word per process. Cosmetic: the cabs do not read it.
