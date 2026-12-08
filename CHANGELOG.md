@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Watch-only LM (`replay-watch`, EXV-51, research prototype).** A Play-button path for the Client:
+  start a stripped local LM that answers discovery and boot, offers one chosen replay (ULG 24 role 2,
+  same layout as the official LM's post-upload offer) and, if the cab asks, sends it in ULG 26 chunks
+  (inferred; a cab opening the replay viewer has not been captured). `WatchStore` writes a
+  `29/replay_store` that lists only that file. No hub or matchmaking. Does not skip the game's Replay
+  menu. Merged onto the Client's pinned stand-in (6c4f3ec).
+
 - **Team Up and live-monitor parity with the official LM (EXV-43, 2026-12-02 captures).** (1) Same-tick ULG 13
   requests are decided in seat order: the official LM answered seats 2 and 3, who named each other 11 ms apart (seat 3
   first), in one tick and made the lower seat the team opener. The relay node now holds a ULG 13 for 30 ms (from the

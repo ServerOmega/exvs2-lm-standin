@@ -18,6 +18,8 @@ using Exvs2LmStandin.Ulg;
 
 // EXPERIMENTAL relay modes (docs/RELAY.md) live in RelayCli.cs.
 if (RelayCli.IsRelayCommand(args)) return await RelayCli.Run(args);
+// Watch-only LM (EXV-51): one replay, no hub or matchmaking. See ReplayWatchCli.cs.
+if (ReplayWatchCli.IsCommand(args)) return await ReplayWatchCli.Run(args);
 
 // ---------- configuration: standin.json (optional) + command line ----------
 if (CommandLine.WantsHelp(args)) { Console.WriteLine(CommandLine.Usage); return 0; }
