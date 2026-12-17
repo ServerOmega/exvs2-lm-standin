@@ -54,6 +54,37 @@ public static class PeerAddressRewrite
         BinaryPrimitives.WriteUInt32LittleEndian(r.AsSpan(portOff), (uint)to.Port);
     }
 
+    /// <summary>[2026-12-16 partner store] The stand-in address a cab is shown for another home's cab:
+    /// 198.18.(seat).(last byte of that cab's LAN address). 198.18.0.0/15 is set aside for network tests (RFC 2544), so
+    /// it is never a real host on a home network and never this cab's own address; the last byte stays because the
+    /// game builds a cab's terminal id from it (id = last byte &lt;&lt; 24 | 0x026400 | 0x40 + seat). Seats are unique
+    /// on a store, so two cabs never get the same address. Null for a seat outside 1-255 or a non-IPv4 address.</summary>
+    public static IPAddress? VirtualAddress(int seat, IPAddress? lan)
+    {
+        if (lan is null || seat is < 1 or > 255) return null;
+        if (lan.IsIPv4MappedToIPv6) lan = lan.MapToIPv4();
+        if (lan.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) return null;
+        return new IPAddress(new byte[] { 198, 18, (byte)seat, lan.GetAddressBytes()[3] });
+    }
+
+    /// <summary>The stand-in address for the cab whose terminal id is <paramref name="cabId"/> (seat and last byte from the id).</summary>
+    public static IPAddress? VirtualAddressOfCabId(uint cabId)
+    {
+        var seat = (int)(cabId & 0xff) - 0x40;
+        if ((cabId & 0x00ffff00) != 0x00026400 || seat is < 1 or > 16) return null;
+        return new IPAddress(new byte[] { 198, 18, (byte)seat, (byte)(cabId >> 24) });
+    }
+
+    /// <summary>In 198.18.0.0/15 (a stand-in address, see <see cref="VirtualAddress"/>).</summary>
+    public static bool IsVirtual(IPAddress? a)
+    {
+        if (a is null) return false;
+        if (a.IsIPv4MappedToIPv6) a = a.MapToIPv4();
+        if (a.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) return false;
+        var b = a.GetAddressBytes();
+        return b[0] == 198 && (b[1] & 0xfe) == 18;
+    }
+
     /// <summary>An address another home can send to: a public IPv4 address (an IPv4-mapped IPv6 one too). Null for
     /// private, loopback, link-local, carrier-grade NAT (100.64/10), unspecified, multicast and IPv6 addresses,
     /// e.g. a relay that reaches the hub through a tunnel.</summary>

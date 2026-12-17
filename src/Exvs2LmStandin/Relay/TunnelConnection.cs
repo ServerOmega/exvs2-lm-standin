@@ -42,6 +42,8 @@ public sealed class TunnelConnection : IAsyncDisposable
     public string RelayId { get; private set; } = "";
     /// <summary>[2026-11-20] Set when the peer signed in with a card: the card's pass id (public).</summary>
     public string? CardPassId { get; private set; }
+    /// <summary>[2026-12-16 partner store] The partner store the card's pass names (hub side; null = none).</summary>
+    public string? CardStore { get; private set; }
     /// <summary>[2026-11-20] Client side of a card sign-in: the hub's key fingerprint.</summary>
     public string? HubKeyFingerprint { get; private set; }
 
@@ -193,6 +195,7 @@ public sealed class TunnelConnection : IAsyncDisposable
         string? why = null;
         using var cardKey = CardSignin.ImportPublic(cardPub);
         string passId = "";
+        string? store = null;
         if (cardKey is null || !CardSignin.Verify(cardKey, Concat(t, "card"u8.ToArray()), cardSig)) why = "the card's signature doesn't match";
         else
         {
@@ -200,6 +203,7 @@ public sealed class TunnelConnection : IAsyncDisposable
             var claims = CardSignin.VerifyPass(pass, card.IssuerKey, card.Now(), out var perr);
             if (claims is null) why = perr;
             else if (claims.Card != passId) why = "that pass is for another card";
+            else store = claims.Store;
         }
         var relayId = Encoding.UTF8.GetString(id);
         var name = why is null ? CardSignin.RelayName(relayId, passId) : "";
@@ -213,6 +217,7 @@ public sealed class TunnelConnection : IAsyncDisposable
         _recv = new FrameCipher(c2s);
         RelayId = name;
         CardPassId = passId;
+        CardStore = store;
     }
 
     private static byte[] Refusal(string why) => Concat(new byte[] { 0 }, Encoding.UTF8.GetBytes(Safe(why, 200)));

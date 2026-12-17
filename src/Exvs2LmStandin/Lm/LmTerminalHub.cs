@@ -81,7 +81,38 @@ public sealed class LmTerminalHub
     public void SetClockList(uint id, byte[] list) { lock (_gate) { if (_list.FirstOrDefault(t => t.Id == id) is { } t) t.ClockList = (byte[])list.Clone(); } }
     public void SetBooted(uint id) { lock (_gate) { if (_list.FirstOrDefault(t => t.Id == id) is { } t) t.Booted = true; } }
     public bool IsBooted(uint id) { lock (_gate) return _list.FirstOrDefault(t => t.Id == id)?.Booted ?? false; }
-    public byte[]? ClockListOf(uint id) { lock (_gate) return _list.FirstOrDefault(t => t.Id == id)?.ClockList; }
+    public byte[]? ClockListOf(uint id) { lock (_gate) return _list.FirstOrDefault(t => t.Id == id)?.ClockList ?? (_remoteClock.TryGetValue(id, out var r) ? r : null); }
+
+    /// <summary>[2026-12-16 partner store] Clock lists of cabs at another home (they reach this relay through the hub;
+    /// this relay answers its own cabs' probes for them). At most 32 kept; a cab here with the same id wins.</summary>
+    public void SetRemoteClockList(uint id, byte[] list)
+    {
+        if (id == 0) return;
+        lock (_gate)
+        {
+            if (_remoteClock.Count >= 32 && !_remoteClock.ContainsKey(id)) _remoteClock.Clear();
+            _remoteClock[id] = (byte[])list.Clone();
+        }
+    }
+
+    /// <summary>[2026-12-16] Forget the other homes' clock lists (the relay left its LM or joined another).</summary>
+    public void ClearRemoteClockLists() { lock (_gate) _remoteClock.Clear(); }
+
+    /// <summary>[2026-12-16] Ids with a clock list from another home (tests and status).</summary>
+    public IReadOnlyList<uint> RemoteClockIds { get { lock (_gate) return _remoteClock.Keys.ToList(); } }
+
+    private readonly Dictionary<uint, byte[]> _remoteClock = new();
+
+    /// <summary>[2026-12-16] A cab's own clock list (120/128 B, +8 = +20 = its id, +24 ffffffff x2): its id, or null.</summary>
+    public static uint? OwnClockListId(byte[] p)
+    {
+        if (p.Length is not (120 or 128)) return null;
+        var a = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(p.AsSpan(8));
+        var b = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(p.AsSpan(20));
+        if (a == 0 || a != b) return null;
+        if (System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(p.AsSpan(24)) != uint.MaxValue || System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(p.AsSpan(28)) != uint.MaxValue) return null;
+        return a;
+    }
 
     /// <summary>The cab left (Exit &amp; Save, link lost). Removed only when <paramref name="owner"/> still owns the
     /// entry (null = any owner), so an old link going quiet never removes the same cab's new link. True if removed.</summary>
