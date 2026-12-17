@@ -381,6 +381,7 @@ flowchart LR
 | `serialFile` | LM serial sent to this LM's cabs (never logged) |
 | `sharing` | `isolated` (default) or `shared-experimental` (§10.3) |
 | `seatConflict` | shared LMs: `keep` (default) or `replace` (§10.4) |
+| `peerAddress` | shared LMs: `lan` (default) or `public-experimental` (§10.3, *Peer addresses*) |
 | `lmSettings` | LM settings this LM sends to its cabs at boot (free play, battle mode, CPU/training mode, cab counts); same object as `standin.json`'s `lmSettings` (README, PROTOCOL.md §5). Missing = the captured real-LM bytes. Checked at hub start; logged per LM |
 
 `--relays-file` lines are `relayId token [lm1,lm2]`. The optional list (or `*` = any) limits
@@ -434,7 +435,7 @@ in-store updates out to every cab on the LM, on every relay. What each cab sees:
 | Discovery reply, accept, ULG 22 LM address | its **own** relay's LAN IP | each relay answers for itself; the hub builds replies with that relay's IP |
 | LM id (ctl 0 request +24, clock target, id 4 +36) | `0x00026440 \| lastOctet(own relay IP) << 24` | the hub rewrites every 4-byte-aligned copy of the sender relay's LM id in a fanned-out update to the receiver relay's LM id |
 | Its own seat | the seat it chose (session port 48000 + seat) | the hub refuses a second cab with the same seat on another relay (§10.4) |
-| Other cabs (id 3 new terminal, id 4, id 5) | their real cab id, seat, **their own LAN IP and port** | not rewritten |
+| Other cabs (id 3 new terminal, id 4, id 5) | their real cab id, seat, **their own LAN IP and port** | not rewritten (unless `peerAddress` is `public-experimental`, below) |
 
 Why it is experimental and off by default:
 
@@ -450,6 +451,20 @@ Why it is experimental and off by default:
 
 So: use `isolated` for public LMs; try `shared-experimental` only between trusted homes, after
 the real-cab test of the isolated mode passes.
+
+**Peer addresses (`"peerAddress": "public-experimental"`, 2026-12-07, untested with real cabs).**
+For in-store features where two cabs talk to each other directly (for example picking a partner
+in another home), a cab must be able to reach the other cab. With this option the hub shows each
+cab the cabs of *other* homes at their home's internet address (the address that home's relay
+connects to the hub from) and their game port (48000 + seat), in ULG id 3 and the 9r terminal
+table. Cabs in the same home still see each other's LAN address, and every other LM is unchanged.
+
+- Each home must open its cab's game port (UDP 48000 + seat) on its router at the same number
+  (the Client's router port mapping does this when the router allows it).
+- A relay that reaches the hub through a tunnel, from a private or carrier-grade NAT address, or
+  over IPv6 has no usable address; the hub logs that once and its cabs keep their LAN address.
+- Each home's internet address is shown to the other homes' cabs (inside game messages, not in
+  any list or log), so use it only on a private LM (join code) between homes that trust each other.
 
 ### 10.4 Seats: who is on which seat, and collisions
 

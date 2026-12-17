@@ -14,6 +14,16 @@ public enum LmSharing
     SharedExperimental,
 }
 
+/// <summary>[2026-12-07, EXPERIMENTAL] Which address a cab on a shared LM is told for a cab in another home.</summary>
+public enum PeerAddressMode
+{
+    /// <summary>Default. The other cab's own LAN address, as on a real LAN (unreachable from another home).</summary>
+    Lan,
+    /// <summary>The other home's internet address (the address its relay connects to the hub from) and the cab's game
+    /// port (48000 + seat), which the Client opens on that home's router. Cabs in the same home still get LAN addresses.</summary>
+    PublicExperimental,
+}
+
 /// <summary>One named LM hosted by the hub.</summary>
 public sealed class LmDefinition
 {
@@ -35,6 +45,8 @@ public sealed class LmDefinition
     public Exvs2LmStandin.Lm.LmBootSettings? LmSettings { get; init; }
     /// <summary>Shared LMs: a cab on another relay claims a seat number already in use. Keep = refuse the newcomer (default).</summary>
     public Exvs2LmStandin.Session.SeatConflictPolicy SeatConflict { get; init; } = Exvs2LmStandin.Session.SeatConflictPolicy.Keep;
+    /// <summary>[2026-12-07] Shared LMs only: where a cab is told another home's cabs are (<see cref="PeerAddressMode"/>).</summary>
+    public PeerAddressMode PeerAddress { get; init; } = PeerAddressMode.Lan;
 
     public bool CodeMatches(string? code)
     {
@@ -88,6 +100,7 @@ public sealed class LmCatalog
         public string? SerialFile { get; set; }
         public string? Sharing { get; set; }
         public string? SeatConflict { get; set; }
+        public string? PeerAddress { get; set; }
         public Exvs2LmStandin.Lm.LmBootSettings? LmSettings { get; set; }
     }
 
@@ -125,6 +138,14 @@ public sealed class LmCatalog
                 "shared-experimental" => LmSharing.SharedExperimental,
                 var other => throw new ArgumentException($"LM '{id}': sharing must be isolated or shared-experimental, not '{other}'"),
             };
+            var peerAddress = (f.PeerAddress ?? "lan").ToLowerInvariant() switch
+            {
+                "lan" => PeerAddressMode.Lan,
+                "public-experimental" => PeerAddressMode.PublicExperimental,
+                var other => throw new ArgumentException($"LM '{id}': peerAddress must be lan or public-experimental, not '{other}'"),
+            };
+            if (peerAddress != PeerAddressMode.Lan && sharing != LmSharing.SharedExperimental)
+                throw new ArgumentException($"LM '{id}': peerAddress {f.PeerAddress} needs \"sharing\": \"shared-experimental\" (an isolated LM never tells a cab about another home)");
             if (f.LmSettings is { } ls && ls.Validate($"LM '{id}': lmSettings") is { Count: > 0 } lsErr)
                 throw new ArgumentException(string.Join("; ", lsErr));
             return new LmDefinition
@@ -139,6 +160,7 @@ public sealed class LmCatalog
                 Serial = ReadFile(f.SerialFile),
                 Sharing = sharing,
                 SeatConflict = Exvs2LmStandin.Session.SeatGuard.Parse(f.SeatConflict),
+                PeerAddress = peerAddress,
                 LmSettings = f.LmSettings is { IsEmpty: false } s ? s : null,
             };
         });
