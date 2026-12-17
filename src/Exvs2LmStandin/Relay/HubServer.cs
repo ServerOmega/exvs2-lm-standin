@@ -54,6 +54,10 @@ public sealed class HubOptions
     public Func<DateTimeOffset>? Now { get; init; }
     /// <summary>[2026-11-20] Card sign-in (players join with their card instead of the relay token). Null = off.</summary>
     public CardSigninOptions? Card { get; init; }
+    /// <summary>[2026-12-07, EXPERIMENTAL] For an LM with <c>"peerAddress": "public-experimental"</c>: the internet
+    /// address another home reaches a relay's cabs at, from the address the relay connects from. Null: none (the cabs
+    /// keep their LAN address). Default: that address when it is a public IPv4 one (not for a tunnel or private address).</summary>
+    public Func<IPAddress?, IPAddress?> PublicAddressOf { get; init; } = Exvs2LmStandin.Lm.PeerAddressRewrite.PublicIPv4;
     public Action<string> Info { get; init; } = _ => { };
     public Action<string> Debug { get; init; } = _ => { };
 }
@@ -555,7 +559,7 @@ public sealed class HubServer : IAsyncDisposable
                     lock (lm.Gate) targets = lm.Cabs.Where(c => !ReferenceEquals(c.Session, s)).ToList();
                     foreach (var o in resynced.Where(o => o.ToOthers))
                         foreach (var other in targets)
-                            other.Session.Send(TunnelMessage.App(other.Key, o.Kind, RewriteLmId(o.Payload, cab.App.LmId, other.App.LmId)));
+                            other.Session.Send(TunnelMessage.App(other.Key, o.Kind, ForCab(other, o.Kind, RewriteLmId(o.Payload, cab.App.LmId, other.App.LmId))));
                 }
                 if (ev is CabEvent.CardInserted) _o.Info($"relay '{s.Name}': cab {m.Key} resynced (card already in)");
                 break;
@@ -665,7 +669,7 @@ public sealed class HubServer : IAsyncDisposable
         List<HubCab> targets;
         lock (lm.Gate) targets = lm.Cabs.Where(c => !ReferenceEquals(c.Session, s)).ToList();
         foreach (var other in targets)
-            other.Session.Send(TunnelMessage.App(other.Key, o.Kind, RewriteLmId(o.Payload, gone.App.LmId, other.App.LmId)));
+            other.Session.Send(TunnelMessage.App(other.Key, o.Kind, ForCab(other, o.Kind, RewriteLmId(o.Payload, gone.App.LmId, other.App.LmId))));
     }
 
     /// <summary>"cab K refused: seat N is taken by cab J (since ...)" for the hub journal.</summary>
@@ -924,12 +928,12 @@ public sealed class HubServer : IAsyncDisposable
             foreach (var other in targets)
             {
                 var p = ReferenceEquals(other.Session, s) ? o.Payload : RewriteLmId(o.Payload, from.App.LmId, other.App.LmId);
-                other.Session.Send(TunnelMessage.App(other.Key, o.Kind, p));
+                other.Session.Send(TunnelMessage.App(other.Key, o.Kind, ForCab(other, o.Kind, p)));
             }
             return;
         }
 
-        var msg = TunnelMessage.App(from.Key, o.Kind, o.Payload);
+        var msg = TunnelMessage.App(from.Key, o.Kind, ForCab(from, o.Kind, o.Payload));
         if (o.DelayMs <= 0) { s.Send(msg); return; }
         _ = Task.Run(async () =>
         {
@@ -937,6 +941,35 @@ public sealed class HubServer : IAsyncDisposable
             if (s.Cabs.TryGetValue(from.Key, out var still) && ReferenceEquals(still, from)) s.Send(msg);
         });
     }
+
+    /// <summary>
+    /// [2026-12-07, EXPERIMENTAL] On a shared LM with <c>"peerAddress": "public-experimental"</c>, a cab is told where
+    /// the other homes' cabs are at their home's internet address (<see cref="HubOptions.PublicAddressOf"/> of the
+    /// address their relay connects from) and their game port, instead of their LAN address (ULG 3 and the 9r terminal
+    /// table, see <see cref="Exvs2LmStandin.Lm.PeerAddressRewrite"/>). Cabs of the same home, and every other LM, are
+    /// unchanged. The game port is assumed open on that home's router at the same number (Client router port mapping).
+    /// </summary>
+    private byte[] ForCab(HubCab to, byte kind, byte[] payload)
+    {
+        if (to.Session.Lm is not { } lm || lm.Def.Sharing != LmSharing.SharedExperimental || lm.Def.PeerAddress != PeerAddressMode.PublicExperimental)
+            return payload;
+        List<HubCab> cabs;
+        lock (lm.Gate) cabs = lm.Cabs.ToList();
+        return Exvs2LmStandin.Lm.PeerAddressRewrite.Apply(kind, payload, (ip, port) =>
+        {
+            // The address the cab gave in its ULG 9 is the one its relay sees it at; seats (ports) are unique on a shared LM.
+            var c = cabs.FirstOrDefault(c => c.Port == port && c.Ip.Equals(ip));
+            if (c is null || SameRelay(c.Session, to.Session)) return null;
+            if (_o.PublicAddressOf(c.Session.RemoteIp) is not { } pub)
+            {
+                if (_noPublic.TryAdd(c.Session.Name, 0)) _o.Info($"relay '{c.Session.Name}': no internet address to show its cabs at (tunnel or private address); other homes get its LAN address");
+                return null;
+            }
+            return new IPEndPoint(pub, c.Port);
+        });
+    }
+
+    private readonly ConcurrentDictionary<string, byte> _noPublic = new();
 
     /// <summary>
     /// A relayed update names the sender's LM (derived from the sender relay's LAN IP). A cab on

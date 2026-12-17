@@ -370,13 +370,14 @@ public partial class MultiLmEndToEndTests
         }
     }
 
-    static Rig Start(LmCatalog catalog, Func<string, IReadOnlySet<string>?>? allowed = null, int holdMs = 60_000, int injectRttMs = 0, string? stateFile = null)
+    static Rig Start(LmCatalog catalog, Func<string, IReadOnlySet<string>?>? allowed = null, int holdMs = 60_000, int injectRttMs = 0, string? stateFile = null, Func<IPAddress?, IPAddress?>? publicOf = null)
     {
         var rig = new Rig { Hub = null!, HubOptions = null! };
         rig.HubOptions = new HubOptions
         {
             Listen = new IPEndPoint(IPAddress.Loopback, 0), TokenFor = _ => TokBytes, AllowedLmsFor = allowed ?? (_ => null),
             Catalog = catalog, Info = rig.L, Debug = rig.L, SeatHoldMs = holdMs, InjectRttMs = injectRttMs, SeatStateFile = stateFile, SeatStateIntervalMs = 200,
+            PublicAddressOf = publicOf ?? Exvs2LmStandin.Lm.PeerAddressRewrite.PublicIPv4,
         };
         rig.Hub = new HubServer(rig.HubOptions);
         rig.Hub.Start();
