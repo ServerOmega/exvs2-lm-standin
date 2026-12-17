@@ -204,7 +204,7 @@ public sealed record PassClaims(
     [property: JsonPropertyName("iat")] long Iat,
     [property: JsonPropertyName("exp")] long Exp,
     /// <summary>[2026-12-16 partner store] The partner store this card was paired into (null = none).</summary>
-    [property: JsonPropertyName("store")] string? Store = null);
+    [property: JsonPropertyName("store"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Store = null);
 
 /// <summary>A matchmaker's public pass key (GET /hub/pass-key).</summary>
 public sealed record PassIssuerKey(

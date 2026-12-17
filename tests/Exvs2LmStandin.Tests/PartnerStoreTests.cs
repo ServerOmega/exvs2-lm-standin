@@ -346,3 +346,15 @@ public class PartnerStoreHubTests
         Assert.Equal(0xab, reply![24]);
     }
 }
+
+public class PartnerStorePassFormatTests
+{
+    [Fact]
+    public void PlainPass_HasNoStoreField_SameAsTheServersPasses()
+    {
+        using var issuer = CardSignin.NewKey();
+        var id = CardSignin.PassId(CardSignin.PublicKey(CardSignin.CardKey(new byte[32])));
+        var plain = CardSignin.IssuePass(issuer, "la", id, DateTimeOffset.UtcNow, TimeSpan.FromMinutes(5));
+        Assert.DoesNotContain("store", System.Text.Encoding.UTF8.GetString(CardSignin.FromB64(plain.Split('.')[0])!));
+    }
+}
