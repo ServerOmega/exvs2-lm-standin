@@ -317,6 +317,12 @@ public sealed class RelayNode : IAsyncDisposable
     /// <summary>The LM joined on the hub (id), or null while not joined.</summary>
     public string? JoinedLm { get; private set; }
     public string? JoinedLmName { get; private set; }
+
+    /// <summary>[2026-12-16] The LM this relay joined is shared (cabs on other relays are in the same store).</summary>
+    public bool JoinedShared { get; private set; }
+
+    /// <summary>[2026-12-16] Cabs at other homes whose clock list this relay keeps (tests and status).</summary>
+    public IReadOnlyList<uint> RemoteClockIds => _localTerminals.RemoteClockIds;
     public string? LastJoinError { get; private set; }
     public double? LastRttMs { get; private set; }
     public LinkQuality Link { get; } = new();
@@ -601,6 +607,10 @@ public sealed class RelayNode : IAsyncDisposable
                         if (o.ToOthers) { RelayToLocalCabs(cab, o, all: true); continue; }
                         sends.AddRange(cab.Link.Enqueue(o.Kind, o.Payload, Now));
                     }
+                    // [2026-12-16 partner store] On a shared LM the cabs at other homes need this cab's own list too (they
+                    // probe it before they list it in team select): it goes to the hub, which hands it to the other relays.
+                    if (JoinedShared && _tunnel is not null && !cab.Refused && cab.Up && LmTerminalHub.OwnClockListId(m.Payload) is not null)
+                        toHub.Add(TunnelMessage.App(cab.Key, m.Kind, m.Payload));
                     continue;
                 }
 
@@ -943,6 +953,8 @@ public sealed class RelayNode : IAsyncDisposable
                     JoinedLm = joined.Lm;
                     HubSeatControl = joined.SeatControl;
                     JoinedLmName = joined.Name;
+                    if (JoinedShared != joined.Shared || !joined.Shared) _localTerminals.ClearRemoteClockLists();
+                    JoinedShared = joined.Shared;
                     LastJoinError = null;
                     if (joined.Group is uint g) _discovery.FallbackGroup = g;
                     _o.Info($"joined LM '{joined.Lm}' ({joined.Name}) on the hub{(joined.Shared ? " - shared LM (experimental): cabs on other relays are in the same store" : "")}");
@@ -1189,6 +1201,13 @@ public sealed class RelayNode : IAsyncDisposable
                 }
                 if (cab is null) return; // cab rebooted meanwhile
                 if (gotSeat) _o.Info($"cab {cab.Link.Peer.Address} got a seat on the hub; the hub answers it again");
+                // [2026-12-16 partner store] A cab at another home's own list: kept to answer this home's probes for it.
+                if (m.Kind == 4 && JoinedShared && LmTerminalHub.OwnClockListId(m.Payload!) is uint rid)
+                {
+                    bool local;
+                    lock (_lock) local = _cabs.Values.Any(c => c.Local.CabId == rid);
+                    if (!local) _localTerminals.SetRemoteClockList(rid, m.Payload!);
+                }
                 Interlocked.Increment(ref HubAnswers);
                 await EnqueueAndSend(cab, m.Kind, m.Payload!);
                 break;

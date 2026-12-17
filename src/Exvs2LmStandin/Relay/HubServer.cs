@@ -54,6 +54,10 @@ public sealed class HubOptions
     public Func<DateTimeOffset>? Now { get; init; }
     /// <summary>[2026-11-20] Card sign-in (players join with their card instead of the relay token). Null = off.</summary>
     public CardSigninOptions? Card { get; init; }
+    /// <summary>[2026-12-07, EXPERIMENTAL] For an LM with <c>"peerAddress": "public-experimental"</c>: the internet
+    /// address another home reaches a relay's cabs at, from the address the relay connects from. Null: none (the cabs
+    /// keep their LAN address). Default: that address when it is a public IPv4 one (not for a tunnel or private address).</summary>
+    public Func<IPAddress?, IPAddress?> PublicAddressOf { get; init; } = Exvs2LmStandin.Lm.PeerAddressRewrite.PublicIPv4;
     public Action<string> Info { get; init; } = _ => { };
     public Action<string> Debug { get; init; } = _ => { };
 }
@@ -165,9 +169,18 @@ public sealed class HubServer : IAsyncDisposable
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
     public int RelayCount => _relays.Count;
     public int CabCount => _relays.Values.Sum(r => r.Cabs.Count);
-    public int CabsOn(string lmId) { var lm = _lms[lmId]; lock (lm.Gate) return lm.Cabs.Count; }
+    public int CabsOn(string lmId) { var lm = FindLm(lmId)!; lock (lm.Gate) return lm.Cabs.Count; }
     /// <summary>Seats held for relays that dropped and may come back (test aid).</summary>
-    public int HeldOn(string lmId) { var lm = _lms[lmId]; lock (lm.Gate) { Prune(lm); return lm.Held.Count; } }
+    public int HeldOn(string lmId) { var lm = FindLm(lmId)!; lock (lm.Gate) { Prune(lm); return lm.Held.Count; } }
+
+    /// <summary>[2026-12-16] Partner stores open right now (test aid and status).</summary>
+    public int PairStoreCount => _pairs.Count;
+
+    /// <summary>A catalog LM or a partner store by id, or null.</summary>
+    private LmRuntime? FindLm(string id) => _lms.TryGetValue(id, out var lm) ? lm : _pairs.TryGetValue(id, out var p) ? p : null;
+
+    /// <summary>[2026-12-16 partner store] Partner stores made on demand (never in the catalog, never listed or saved).</summary>
+    private readonly ConcurrentDictionary<string, LmRuntime> _pairs = new(StringComparer.Ordinal);
     private long NowMs => Environment.TickCount64;
 
     public void Start()
@@ -241,7 +254,7 @@ public sealed class HubServer : IAsyncDisposable
         var n = 0;
         foreach (var x in saved.Seats)
         {
-            if (!_lms.TryGetValue(x.Lm, out var lm) || !IPAddress.TryParse(x.Ip, out var ip)) continue;
+            if (!_lms.TryGetValue(x.Lm, out var lm) || !IPAddress.TryParse(x.Ip, out var ip)) continue;   // partner stores are never saved
             IPAddress? from = x.RelayFrom is not null && IPAddress.TryParse(x.RelayFrom, out var f) ? f : null;
             lock (lm.Gate)
             {
@@ -347,7 +360,7 @@ public sealed class HubServer : IAsyncDisposable
         var name = TunnelConnection.Safe(conn.RelayId);
         await using var outLine = new DelayLine(_o.InjectRttMs / 2, _o.InjectJitterMs / 2);
         await using var inLine = new DelayLine(_o.InjectRttMs - _o.InjectRttMs / 2, _o.InjectJitterMs - _o.InjectJitterMs / 2);
-        var session = new RelaySession(name, conn, outLine, conn.RelayId == ControlId ? null : _o.AllowedLmsFor(conn.RelayId), _cts.Token) { IsControl = conn.CardPassId is null && conn.RelayId == ControlId, CardPassId = conn.CardPassId, Tcp = tcp };
+        var session = new RelaySession(name, conn, outLine, conn.RelayId == ControlId ? null : _o.AllowedLmsFor(conn.RelayId), _cts.Token) { IsControl = conn.CardPassId is null && conn.RelayId == ControlId, CardPassId = conn.CardPassId, CardStore = conn.CardStore, Tcp = tcp };
         _relays[id] = session;
         session.Remote = remote;
         session.RemoteIp = (tcp.Client.RemoteEndPoint as IPEndPoint)?.Address is { } rip ? (rip.IsIPv4MappedToIPv6 ? rip.MapToIPv4() : rip) : null;
@@ -420,6 +433,8 @@ public sealed class HubServer : IAsyncDisposable
         public int Used => Cabs.Count + Held.Count;
         /// <summary>[2026-11-24] Shared LM: one terminal list for every relay's cabs (id 3 snapshots always; live 9r / clock mesh only with peerSync).</summary>
         public Exvs2LmStandin.Lm.LmTerminalHub Terminals { get; } = LmApplication.NewTrackingHub();
+        /// <summary>[2026-12-16] When a partner store was made (hub clock, ms).</summary>
+        public long MadeMs { get; init; }
     }
 
     private void Prune(LmRuntime lm) => lm.Held.RemoveAll(h => h.UntilMs <= NowMs); // under lm.Gate
@@ -441,6 +456,8 @@ public sealed class HubServer : IAsyncDisposable
         public bool IsControl { get; init; }
         /// <summary>[2026-11-20] Signed in with a card (pass id), not a relay token.</summary>
         public string? CardPassId { get; init; }
+        /// <summary>[2026-12-16] The partner store the card's pass names (null = none).</summary>
+        public string? CardStore { get; init; }
         public TcpClient? Tcp { get; init; }
         /// <summary>Joined with caps "seat1": answers seat commands.</summary>
         public bool SeatCapable { get; set; }
@@ -555,7 +572,7 @@ public sealed class HubServer : IAsyncDisposable
                     lock (lm.Gate) targets = lm.Cabs.Where(c => !ReferenceEquals(c.Session, s)).ToList();
                     foreach (var o in resynced.Where(o => o.ToOthers))
                         foreach (var other in targets)
-                            other.Session.Send(TunnelMessage.App(other.Key, o.Kind, RewriteLmId(o.Payload, cab.App.LmId, other.App.LmId)));
+                            other.Session.Send(TunnelMessage.App(other.Key, o.Kind, ForCab(other, o.Kind, RewriteLmId(o.Payload, cab.App.LmId, other.App.LmId))));
                 }
                 if (ev is CabEvent.CardInserted) _o.Info($"relay '{s.Name}': cab {m.Key} resynced (card already in)");
                 break;
@@ -593,10 +610,14 @@ public sealed class HubServer : IAsyncDisposable
         var wanted = string.IsNullOrEmpty(req.Lm) ? _o.Catalog.DefaultId : req.Lm;
         string? error = null;
         _lms.TryGetValue(wanted, out var lm);
+        // [2026-12-16 partner store] "pair-" + the store id the card's pass names: made on first join.
+        var pairStore = PairStoreOptions.StoreOf(wanted);
+        if (pairStore is not null) lm = PairStoreFor(s, pairStore, out error);
         // Unknown, not allowed and private-without-the-right-code all read "no such LM" for private ones,
         // so codes can't be probed for LM names; public LMs say exactly what is wrong.
-        if (lm is null) error = $"no LM called '{TunnelConnection.Safe(wanted)}' on this hub";
-        else if (!MayUse(s, lm.Def)) error = lm.Def.Public ? $"this relay's token may not join '{lm.Def.Id}'" : $"no LM called '{TunnelConnection.Safe(wanted)}' on this hub (or wrong join code)";
+        if (error is not null) { }
+        else if (lm is null) error = $"no LM called '{TunnelConnection.Safe(wanted)}' on this hub";
+        else if (pairStore is null && !MayUse(s, lm.Def)) error = lm.Def.Public ? $"this relay's token may not join '{lm.Def.Id}'" : $"no LM called '{TunnelConnection.Safe(wanted)}' on this hub (or wrong join code)";
         else if (!lm.Def.CodeMatches(req.Code)) error = $"no LM called '{TunnelConnection.Safe(wanted)}' on this hub (or wrong join code)";
         // Relay names are how seats are told apart (and how a dropped relay gets its seats back), so two
         // live relays from different places may not share one. The same relay reconnecting from the same
@@ -649,6 +670,40 @@ public sealed class HubServer : IAsyncDisposable
         lock (lm.Gate) lm.Relays.Remove(s);
         s.Lm = null;
         s.Terminals = null;
+        DropIfEmpty(lm);
+    }
+
+    /// <summary>[2026-12-16 partner store] The store the card's pass names, made when its first card joins. Null + why when
+    /// partner stores are off, the pass names no store or another one, or the hub has too many.</summary>
+    private LmRuntime? PairStoreFor(RelaySession s, string store, out string? error)
+    {
+        error = null;
+        var opts = _o.Catalog.PairStores;
+        var id = PairStoreOptions.Prefix + store;
+        // Same answer for every refusal, so store ids can't be probed.
+        var none = $"no LM called '{TunnelConnection.Safe(id)}' on this hub";
+        if (!opts.Enabled || s.CardPassId is null || s.CardStore != store) { error = none; return null; }
+        if (_pairs.TryGetValue(id, out var have)) return have;
+        foreach (var (k, v) in _pairs) DropIfEmpty(v);
+        if (_pairs.Count >= opts.MaxStores) { error = "this hub has no room for another partner store right now; try again in a minute"; return null; }
+        var fresh = false;
+        var made = _pairs.GetOrAdd(id, _ => { fresh = true; return new LmRuntime(opts.Definition(store)) { MadeMs = NowMs }; });
+        if (fresh) _o.Info($"partner store {store[..6]} opened");
+        return made;
+    }
+
+    /// <summary>[2026-12-16 partner store] A store nobody is on (no relay, no cab, no held seat) is removed; a new one is made
+    /// when its cards come back. Catalog LMs are never removed. A store is kept for its first minute so the second card
+    /// can still join it after the first one reconnects.</summary>
+    private void DropIfEmpty(LmRuntime lm)
+    {
+        if (PairStoreOptions.StoreOf(lm.Def.Id) is null) return;
+        lock (lm.Gate)
+        {
+            Prune(lm);
+            if (lm.Relays.Count > 0 || lm.Cabs.Count > 0 || lm.Held.Count > 0 || NowMs - lm.MadeMs < 60_000) return;
+        }
+        if (_pairs.TryRemove(new KeyValuePair<string, LmRuntime>(lm.Def.Id, lm))) _o.Info($"partner store {lm.Def.Id[PairStoreOptions.Prefix.Length..][..6]} closed (nobody on it)");
     }
 
     /// <summary>
@@ -665,7 +720,7 @@ public sealed class HubServer : IAsyncDisposable
         List<HubCab> targets;
         lock (lm.Gate) targets = lm.Cabs.Where(c => !ReferenceEquals(c.Session, s)).ToList();
         foreach (var other in targets)
-            other.Session.Send(TunnelMessage.App(other.Key, o.Kind, RewriteLmId(o.Payload, gone.App.LmId, other.App.LmId)));
+            other.Session.Send(TunnelMessage.App(other.Key, o.Kind, ForCab(other, o.Kind, RewriteLmId(o.Payload, gone.App.LmId, other.App.LmId))));
     }
 
     /// <summary>"cab K refused: seat N is taken by cab J (since ...)" for the hub journal.</summary>
@@ -923,13 +978,15 @@ public sealed class HubServer : IAsyncDisposable
                 targets = s.Cabs.Values.Where(c => c.Key != from.Key).ToList();
             foreach (var other in targets)
             {
+                // [2026-12-16] A cab's clock list comes from its relay, which already gave it to that relay's own cabs.
+                if (o.Kind == 4 && ReferenceEquals(other.Session, s)) continue;
                 var p = ReferenceEquals(other.Session, s) ? o.Payload : RewriteLmId(o.Payload, from.App.LmId, other.App.LmId);
-                other.Session.Send(TunnelMessage.App(other.Key, o.Kind, p));
+                other.Session.Send(TunnelMessage.App(other.Key, o.Kind, ForCab(other, o.Kind, p)));
             }
             return;
         }
 
-        var msg = TunnelMessage.App(from.Key, o.Kind, o.Payload);
+        var msg = TunnelMessage.App(from.Key, o.Kind, ForCab(from, o.Kind, o.Payload));
         if (o.DelayMs <= 0) { s.Send(msg); return; }
         _ = Task.Run(async () =>
         {
@@ -937,6 +994,46 @@ public sealed class HubServer : IAsyncDisposable
             if (s.Cabs.TryGetValue(from.Key, out var still) && ReferenceEquals(still, from)) s.Send(msg);
         });
     }
+
+    /// <summary>
+    /// [2026-12-07, EXPERIMENTAL] On a shared LM with <c>"peerAddress": "public-experimental"</c>, a cab is told where
+    /// the other homes' cabs are at their home's internet address (<see cref="HubOptions.PublicAddressOf"/> of the
+    /// address their relay connects from) and their game port, instead of their LAN address (ULG 3 and the 9r terminal
+    /// table, see <see cref="Exvs2LmStandin.Lm.PeerAddressRewrite"/>). Cabs of the same home, and every other LM, are
+    /// unchanged. The game port is assumed open on that home's router at the same number (Client router port mapping).
+    /// </summary>
+    private byte[] ForCab(HubCab to, byte kind, byte[] payload)
+    {
+        if (to.Session.Lm is not { } lm || lm.Def.Sharing != LmSharing.SharedExperimental || lm.Def.PeerAddress == PeerAddressMode.Lan)
+            return payload;
+        if (lm.Def.PeerAddress == PeerAddressMode.Virtual)
+        {
+            List<HubCab> all;
+            lock (lm.Gate) all = lm.Cabs.ToList();
+            return Exvs2LmStandin.Lm.PeerAddressRewrite.Apply(kind, payload, (ip, port) =>
+            {
+                var c = all.FirstOrDefault(c => c.Port == port && c.Ip.Equals(ip));
+                if (c is null || SameRelay(c.Session, to.Session)) return null;
+                return Exvs2LmStandin.Lm.PeerAddressRewrite.VirtualAddress(c.Seat ?? Exvs2LmStandin.Session.SeatGuard.SeatOf(port) ?? 0, c.Ip) is { } v ? new IPEndPoint(v, port) : null;
+            });
+        }
+        List<HubCab> cabs;
+        lock (lm.Gate) cabs = lm.Cabs.ToList();
+        return Exvs2LmStandin.Lm.PeerAddressRewrite.Apply(kind, payload, (ip, port) =>
+        {
+            // The address the cab gave in its ULG 9 is the one its relay sees it at; seats (ports) are unique on a shared LM.
+            var c = cabs.FirstOrDefault(c => c.Port == port && c.Ip.Equals(ip));
+            if (c is null || SameRelay(c.Session, to.Session)) return null;
+            if (_o.PublicAddressOf(c.Session.RemoteIp) is not { } pub)
+            {
+                if (_noPublic.TryAdd(c.Session.Name, 0)) _o.Info($"relay '{c.Session.Name}': no internet address to show its cabs at (tunnel or private address); other homes get its LAN address");
+                return null;
+            }
+            return new IPEndPoint(pub, c.Port);
+        });
+    }
+
+    private readonly ConcurrentDictionary<string, byte> _noPublic = new();
 
     /// <summary>
     /// A relayed update names the sender's LM (derived from the sender relay's LAN IP). A cab on

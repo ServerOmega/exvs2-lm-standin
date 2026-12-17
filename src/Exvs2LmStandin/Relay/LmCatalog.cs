@@ -14,6 +14,49 @@ public enum LmSharing
     SharedExperimental,
 }
 
+/// <summary>[2026-12-07, EXPERIMENTAL] Which address a cab on a shared LM is told for a cab in another home.</summary>
+public enum PeerAddressMode
+{
+    /// <summary>Default. The other cab's own LAN address, as on a real LAN (unreachable from another home).</summary>
+    Lan,
+    /// <summary>The other home's internet address (the address its relay connects to the hub from) and the cab's game
+    /// port (48000 + seat), which the Client opens on that home's router. Cabs in the same home still get LAN addresses.</summary>
+    PublicExperimental,
+    /// <summary>[2026-12-16 partner store] The other home's cab at a stand-in address that never reaches anything by
+    /// itself: 198.18.(seat).(last byte of its LAN address), same game port (see
+    /// <see cref="Exvs2LmStandin.Lm.PeerAddressRewrite.VirtualAddress"/>). The last byte is kept because the cab's
+    /// terminal id is built from it. The hook finds the real path to that cab (IPv4 hole punch or IPv6 direct, signaled by
+    /// the matchmaker's relay socket, never relayed game data) and shows the game that address. Cabs of the same home
+    /// keep their LAN address.</summary>
+    Virtual,
+}
+
+/// <summary>[2026-12-16 partner store] A hub's partner stores: a two-home "store" made on demand for two cards the
+/// matchmaker paired (Route Battle / partner play with a friend in another home). The card's hub pass names the store;
+/// only cards whose pass names it can join LM "pair-" + store. Never listed, shared, two cabs, peer address
+/// <see cref="PeerAddressMode.Virtual"/>; removed once nobody is on it.</summary>
+public sealed class PairStoreOptions
+{
+    public const string Prefix = "pair-";
+    public bool Enabled { get; init; }
+    /// <summary>Partner stores at once (default 64); a new one past this is refused.</summary>
+    public int MaxStores { get; init; } = 64;
+    /// <summary>Discovery group for the relays (null = relay default).</summary>
+    public uint? Group { get; init; }
+    /// <summary>Operator settings sent at boot (null = captured template).</summary>
+    public Exvs2LmStandin.Lm.LmBootSettings? LmSettings { get; init; }
+
+    /// <summary>The store id in an LM name "pair-" + 32 hex, or null.</summary>
+    public static string? StoreOf(string? lm) =>
+        lm is { Length: 37 } && lm.StartsWith(Prefix, StringComparison.Ordinal) && CardSignin.IsStoreId(lm[Prefix.Length..]) ? lm[Prefix.Length..] : null;
+
+    public LmDefinition Definition(string store) => new()
+    {
+        Id = Prefix + store, Name = "Partner", Description = "", Public = false, JoinCode = null, MaxCabs = 2, Group = Group,
+        Sharing = LmSharing.SharedExperimental, PeerAddress = PeerAddressMode.Virtual, LmSettings = LmSettings,
+    };
+}
+
 /// <summary>One named LM hosted by the hub.</summary>
 public sealed class LmDefinition
 {
@@ -35,6 +78,8 @@ public sealed class LmDefinition
     public Exvs2LmStandin.Lm.LmBootSettings? LmSettings { get; init; }
     /// <summary>Shared LMs: a cab on another relay claims a seat number already in use. Keep = refuse the newcomer (default).</summary>
     public Exvs2LmStandin.Session.SeatConflictPolicy SeatConflict { get; init; } = Exvs2LmStandin.Session.SeatConflictPolicy.Keep;
+    /// <summary>[2026-12-07] Shared LMs only: where a cab is told another home's cabs are (<see cref="PeerAddressMode"/>).</summary>
+    public PeerAddressMode PeerAddress { get; init; } = PeerAddressMode.Lan;
 
     public bool CodeMatches(string? code)
     {
@@ -52,6 +97,8 @@ public sealed class LmCatalog
 {
     public IReadOnlyList<LmDefinition> Lms { get; }
     public string DefaultId { get; }
+    /// <summary>[2026-12-16] Partner stores (off unless the LM list turns them on).</summary>
+    public PairStoreOptions PairStores { get; init; } = new();
 
     public LmCatalog(IEnumerable<LmDefinition> lms, string? defaultId = null)
     {
@@ -62,6 +109,7 @@ public sealed class LmCatalog
             if (!LmDefinition.ValidId(lm.Id)) throw new ArgumentException($"LM id '{lm.Id}' must be 1-32 of a-z 0-9 - _");
             if (lm.MaxCabs is < 1 or > LmDefinition.MaxSeats) throw new ArgumentException($"LM '{lm.Id}': maxCabs must be 1-{LmDefinition.MaxSeats}");
             if (!lm.Public && string.IsNullOrEmpty(lm.JoinCode)) throw new ArgumentException($"LM '{lm.Id}' is private but has no join code");
+            if (lm.Id.StartsWith(PairStoreOptions.Prefix, StringComparison.Ordinal)) throw new ArgumentException($"LM id '{lm.Id}': ids starting with '{PairStoreOptions.Prefix}' are kept for partner stores");
         }
         var dup = Lms.GroupBy(l => l.Id).FirstOrDefault(g => g.Count() > 1);
         if (dup is not null) throw new ArgumentException($"LM id '{dup.Key}' is listed twice");
@@ -88,6 +136,7 @@ public sealed class LmCatalog
         public string? SerialFile { get; set; }
         public string? Sharing { get; set; }
         public string? SeatConflict { get; set; }
+        public string? PeerAddress { get; set; }
         public Exvs2LmStandin.Lm.LmBootSettings? LmSettings { get; set; }
     }
 
@@ -95,6 +144,15 @@ public sealed class LmCatalog
     {
         public string? Default { get; set; }
         public List<FileLm>? Lms { get; set; }
+        public FilePairStores? PairStores { get; set; }
+    }
+
+    private sealed class FilePairStores
+    {
+        public bool? Enabled { get; set; }
+        public int? MaxStores { get; set; }
+        public uint? Group { get; set; }
+        public Exvs2LmStandin.Lm.LmBootSettings? LmSettings { get; set; }
     }
 
     /// <summary>Reads the hub's LM list (JSON, see docs/RELAY.md). Relative file paths are next to the list file.</summary>
@@ -125,6 +183,15 @@ public sealed class LmCatalog
                 "shared-experimental" => LmSharing.SharedExperimental,
                 var other => throw new ArgumentException($"LM '{id}': sharing must be isolated or shared-experimental, not '{other}'"),
             };
+            var peerAddress = (f.PeerAddress ?? "lan").ToLowerInvariant() switch
+            {
+                "lan" => PeerAddressMode.Lan,
+                "public-experimental" => PeerAddressMode.PublicExperimental,
+                "virtual" => PeerAddressMode.Virtual,
+                var other => throw new ArgumentException($"LM '{id}': peerAddress must be lan, public-experimental or virtual, not '{other}'"),
+            };
+            if (peerAddress != PeerAddressMode.Lan && sharing != LmSharing.SharedExperimental)
+                throw new ArgumentException($"LM '{id}': peerAddress {f.PeerAddress} needs \"sharing\": \"shared-experimental\" (an isolated LM never tells a cab about another home)");
             if (f.LmSettings is { } ls && ls.Validate($"LM '{id}': lmSettings") is { Count: > 0 } lsErr)
                 throw new ArgumentException(string.Join("; ", lsErr));
             return new LmDefinition
@@ -139,10 +206,21 @@ public sealed class LmCatalog
                 Serial = ReadFile(f.SerialFile),
                 Sharing = sharing,
                 SeatConflict = Exvs2LmStandin.Session.SeatGuard.Parse(f.SeatConflict),
+                PeerAddress = peerAddress,
                 LmSettings = f.LmSettings is { IsEmpty: false } s ? s : null,
             };
         });
-        return new LmCatalog(lms, root.Default);
+        var ps = root.PairStores;
+        if (ps?.MaxStores is int max && max is < 1 or > 1024) throw new ArgumentException("pairStores.maxStores must be 1-1024");
+        if (ps?.LmSettings is { } pls && pls.Validate("pairStores.lmSettings") is { Count: > 0 } plsErr) throw new ArgumentException(string.Join("; ", plsErr));
+        return new LmCatalog(lms, root.Default)
+        {
+            PairStores = new PairStoreOptions
+            {
+                Enabled = ps?.Enabled ?? false, MaxStores = ps?.MaxStores ?? 64, Group = ps?.Group,
+                LmSettings = ps?.LmSettings is { IsEmpty: false } s2 ? s2 : null,
+            },
+        };
     }
 }
 

@@ -118,10 +118,17 @@ public static class CardSignin
 
     /// <summary>A pass: base64url(claims JSON) "." base64url(ES256 signature over "exvs2-hub-pass-v1." + first part).</summary>
     public static string IssuePass(ECDsa issuerKey, string issuer, string passId, DateTimeOffset now, TimeSpan life)
+        => IssuePass(issuerKey, issuer, passId, now, life, store: null);
+
+    /// <summary>[2026-12-16 partner store] A pass that also names the partner store the card was paired into
+    /// (<paramref name="store"/>: 32 lowercase hex, see <see cref="IsStoreId"/>). A hub lets such a card join the
+    /// LM "pair-" + store, and nothing else changes; a hub that predates it ignores the claim.</summary>
+    public static string IssuePass(ECDsa issuerKey, string issuer, string passId, DateTimeOffset now, TimeSpan life, string? store)
     {
         if (!IsIssuer(issuer)) throw new ArgumentException("issuer id: 1-40 of a-z A-Z 0-9 - _ .");
         if (!IsPassId(passId)) throw new ArgumentException("bad pass id");
-        var claims = new PassClaims(1, issuer, passId, now.ToUnixTimeSeconds(), (now + life).ToUnixTimeSeconds());
+        if (store is not null && !IsStoreId(store)) throw new ArgumentException("bad partner store id");
+        var claims = new PassClaims(1, issuer, passId, now.ToUnixTimeSeconds(), (now + life).ToUnixTimeSeconds(), store);
         var body = B64(JsonSerializer.SerializeToUtf8Bytes(claims, CardJson.Default.PassClaims));
         return body + "." + B64(Sign(issuerKey, Encoding.ASCII.GetBytes(PassScheme + "." + body)));
     }
@@ -138,6 +145,7 @@ public static class CardSignin
         try { c = JsonSerializer.Deserialize(FromB64(body) ?? Array.Empty<byte>(), CardJson.Default.PassClaims); }
         catch (JsonException) { return null; }
         if (c is null || c.V != 1 || !IsIssuer(c.Iss) || !IsPassId(c.Card)) return null;
+        if (c.Store is not null && !IsStoreId(c.Store)) return null;
         var key = issuerKey(c.Iss);
         if (key is null) { error = "pass from a matchmaker this hub doesn't trust"; return null; }
         if (!Verify(key, Encoding.ASCII.GetBytes(PassScheme + "." + body), FromB64(pass[(dot + 1)..]))) { error = "pass signature doesn't match"; return null; }
@@ -148,6 +156,9 @@ public static class CardSignin
         error = "";
         return c;
     }
+
+    /// <summary>[2026-12-16 partner store] A partner store id: 32 lowercase hex characters (128 random bits).</summary>
+    public static bool IsStoreId(string? s) => s is { Length: 32 } && s.All(ch => ch is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
 
     public static bool IsIssuer(string? s) => s is { Length: >= 1 and <= 40 } && s.All(ch => IsB64Char(ch) || ch == '.');
 
@@ -191,7 +202,9 @@ public sealed record PassClaims(
     [property: JsonPropertyName("iss")] string Iss,
     [property: JsonPropertyName("card")] string Card,
     [property: JsonPropertyName("iat")] long Iat,
-    [property: JsonPropertyName("exp")] long Exp);
+    [property: JsonPropertyName("exp")] long Exp,
+    /// <summary>[2026-12-16 partner store] The partner store this card was paired into (null = none).</summary>
+    [property: JsonPropertyName("store"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Store = null);
 
 /// <summary>A matchmaker's public pass key (GET /hub/pass-key).</summary>
 public sealed record PassIssuerKey(
